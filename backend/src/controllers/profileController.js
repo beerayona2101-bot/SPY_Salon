@@ -13,6 +13,21 @@ const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 const bcrypt = require('bcryptjs');
 
+const ALLOWED_GENDERS = ['Female', 'Male', 'Other', 'Non-Binary', 'Prefer Not to Say'];
+
+const normalizeGenderValue = (val) => {
+  if (val === undefined || val === null) return undefined;
+  const str = String(val).trim();
+  if (!str) return '';
+  const lower = str.toLowerCase();
+  if (lower === 'female' || lower === 'women' || lower === 'woman') return 'Female';
+  if (lower === 'male' || lower === 'men' || lower === 'man') return 'Male';
+  if (lower === 'other') return 'Other';
+  if (lower === 'non-binary' || lower === 'nonbinary' || lower === 'non binary') return 'Non-Binary';
+  if (lower === 'prefer not to say' || lower === 'prefernottosay') return 'Prefer Not to Say';
+  return str;
+};
+
 // Calculate profile completeness percentage
 const calculateProfileCompleteness = (user) => {
   const fields = ['email', 'phone', 'gender', 'dob', 'anniversary', 'address', 'emergencyContact', 'avatar'];
@@ -108,9 +123,11 @@ exports.removeAvatar = async (req, res, next) => {
 // Update Profile Details (Triggers completeness validation)
 exports.updateProfile = async (req, res, next) => {
   try {
-    const userId = req.user._id;
+    const userId = req.user._id || req.user.id;
     const { 
       name, 
+      phone,
+      email,
       gender, 
       dob, 
       anniversary, 
@@ -124,43 +141,85 @@ exports.updateProfile = async (req, res, next) => {
     const user = await User.findById(userId);
     if (!user) throw ApiError.notFound('Account not found');
 
-    if (name) user.name = name;
-    if (gender !== undefined) user.gender = gender;
-    if (dob !== undefined) user.dob = dob;
-    if (anniversary !== undefined) user.anniversary = anniversary;
-    if (address !== undefined) user.address = address;
-    if (emergencyContact !== undefined) user.emergencyContact = emergencyContact;
-    if (preferredLanguage) user.preferredLanguage = preferredLanguage;
-    if (preferredCommunication) user.preferredCommunication = preferredCommunication;
+    const updateFields = {};
+
+    if (name !== undefined) updateFields.name = typeof name === 'string' ? name.trim() : name;
+    if (gender !== undefined) {
+      const normalized = normalizeGenderValue(gender);
+      if (normalized && !ALLOWED_GENDERS.includes(normalized)) {
+        throw ApiError.badRequest(`Invalid gender value: "${gender}". Allowed options: Female, Male, Other, Non-Binary, Prefer Not to Say.`);
+      }
+      updateFields.gender = normalized;
+    }
+    if (dob !== undefined) updateFields.dob = typeof dob === 'string' ? dob.trim() : dob;
+    if (anniversary !== undefined) updateFields.anniversary = typeof anniversary === 'string' ? anniversary.trim() : anniversary;
+    if (address !== undefined) updateFields.address = typeof address === 'string' ? address.trim() : address;
+    if (emergencyContact !== undefined) updateFields.emergencyContact = typeof emergencyContact === 'string' ? emergencyContact.trim() : emergencyContact;
+    if (preferredLanguage) updateFields.preferredLanguage = preferredLanguage;
+    if (preferredCommunication) updateFields.preferredCommunication = preferredCommunication;
+
+    if (email && typeof email === 'string' && email.toLowerCase().trim() !== user.email) {
+      const cleanEmail = email.toLowerCase().trim();
+      const emailExists = await User.findOne({ email: cleanEmail, _id: { $ne: userId } });
+      if (emailExists) throw ApiError.badRequest('Email is already registered with another account.');
+      updateFields.email = cleanEmail;
+    }
+
+    if (phone && typeof phone === 'string' && phone.trim() !== user.phone) {
+      const cleanPhone = phone.trim();
+      const phoneExists = await User.findOne({ phone: cleanPhone, _id: { $ne: userId } });
+      if (phoneExists) throw ApiError.badRequest('Phone number is already registered with another account.');
+      updateFields.phone = cleanPhone;
+    }
     
     if (notificationPreferences) {
-      user.notificationPreferences = {
-        ...user.notificationPreferences,
+      const existingPrefs = user.notificationPreferences && user.notificationPreferences.toObject 
+        ? user.notificationPreferences.toObject() 
+        : (user.notificationPreferences || {});
+      updateFields.notificationPreferences = {
+        ...existingPrefs,
         ...notificationPreferences
       };
     }
 
     // Recalculate completeness
-    const completeness = calculateProfileCompleteness(user);
-    user.profileCompleteness = completeness.percent;
-    user.missingFields = completeness.missing;
+    const mergedUser = { ...(user.toObject ? user.toObject() : user), ...updateFields };
+    const completeness = calculateProfileCompleteness(mergedUser);
+    updateFields.profileCompleteness = completeness.percent;
+    updateFields.missingFields = completeness.missing;
 
-    await user.save();
+    const updatedUser = await User.findByIdAndUpdate(
+      userId,
+      { $set: updateFields },
+      { new: true, runValidators: false }
+    );
 
-    // If employee, sync name to Employee model
-    if (user.role === 'employee') {
-      await Employee.findByIdAndUpdate(userId, { name: user.name });
+    // If employee, sync details to Employee model
+    if (updatedUser.role === 'employee' || updatedUser.email) {
+      const empUpdate = { name: updatedUser.name };
+      if (updatedUser.gender) empUpdate.gender = updatedUser.gender;
+      if (updatedUser.phone) empUpdate.phone = updatedUser.phone;
+      if (updatedUser.address) empUpdate.address = updatedUser.address;
+      await Employee.findByIdAndUpdate(userId, empUpdate);
+      if (updatedUser.email) {
+        await Employee.findOneAndUpdate({ email: updatedUser.email }, empUpdate);
+      }
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('user:profile_updated', updatedUser);
     }
 
     await ActivityLog.create({
       action: 'Profile Updated',
-      details: `${user.name} updated profile details. Completeness: ${user.profileCompleteness}%`,
-      user: user.name,
-      branchId: user.branchId || null
+      details: `${updatedUser.name} updated profile details. Completeness: ${updatedUser.profileCompleteness}%`,
+      user: updatedUser.name,
+      branchId: updatedUser.branchId || null
     });
 
-    user.password = undefined;
-    return ApiResponse.success(res, user, 'Profile details updated successfully');
+    updatedUser.password = undefined;
+    return ApiResponse.success(res, updatedUser, 'Profile updated successfully.');
   } catch (error) {
     next(error);
   }

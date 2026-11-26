@@ -61,6 +61,10 @@ const userSchema = new mongoose.Schema({
   },
   gender: { 
     type: String, 
+    enum: {
+      values: ['Female', 'Male', 'Other', 'Non-Binary', 'Prefer Not to Say', ''],
+      message: '{VALUE} is not a valid gender'
+    },
     default: '' 
   },
   dob: { 

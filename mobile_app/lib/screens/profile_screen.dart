@@ -68,9 +68,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _emailCtrl.text = user['email'] ?? '';
     _dobCtrl.text = user['dob'] ?? '';
 
-    final g = (user['gender'] ?? '').toString().trim();
-    if (['Female', 'Male', 'Non-Binary', 'Prefer Not to Say'].contains(g)) {
-      _gender = g;
+    final rawG = (user['gender'] ?? '').toString().trim();
+    final lowerG = rawG.toLowerCase();
+    if (lowerG == 'female' || lowerG == 'women' || lowerG == 'woman') {
+      _gender = 'Female';
+    } else if (lowerG == 'male' || lowerG == 'men' || lowerG == 'man') {
+      _gender = 'Male';
+    } else if (lowerG == 'other') {
+      _gender = 'Other';
+    } else if (lowerG == 'non-binary' || lowerG == 'nonbinary') {
+      _gender = 'Non-Binary';
+    } else if (lowerG == 'prefer not to say' || lowerG == 'prefernottosay') {
+      _gender = 'Prefer Not to Say';
+    } else if (['Female', 'Male', 'Other', 'Non-Binary', 'Prefer Not to Say'].contains(rawG)) {
+      _gender = rawG;
     } else {
       _gender = '';
     }
@@ -382,7 +393,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             colors,
             Icons.wc_outlined,
             'Gender',
-            (['Female', 'Male', 'Non-Binary', 'Prefer Not to Say'].contains(_gender))
+            (['Female', 'Male', 'Other', 'Non-Binary', 'Prefer Not to Say'].contains(_gender))
                 ? _gender
                 : 'Not Specified',
           ),
@@ -507,7 +518,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
-              value: ['Female', 'Male', 'Non-Binary', 'Prefer Not to Say'].contains(_gender) ? _gender : null,
+              value: ['Female', 'Male', 'Other', 'Non-Binary', 'Prefer Not to Say'].contains(_gender) ? _gender : null,
               isExpanded: true,
               dropdownColor: colors.cardSurface,
               style: TextStyle(color: colors.textPrimary, fontSize: 14),
@@ -515,6 +526,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               items: const [
                 DropdownMenuItem(value: 'Female', child: Text('Female')),
                 DropdownMenuItem(value: 'Male', child: Text('Male')),
+                DropdownMenuItem(value: 'Other', child: Text('Other')),
                 DropdownMenuItem(value: 'Non-Binary', child: Text('Non-Binary')),
                 DropdownMenuItem(value: 'Prefer Not to Say', child: Text('Prefer Not to Say')),
               ],

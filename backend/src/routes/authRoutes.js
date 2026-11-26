@@ -19,6 +19,7 @@ const {
 const { protect } = require('../middlewares/authMiddleware');
 const { validateRequest } = require('../middlewares/validateRequest');
 const rateLimiter = require('../middlewares/rateLimiter');
+const profileController = require('../controllers/profileController');
 
 const loginLimiter = rateLimiter({ windowMs: 1 * 60 * 1000, max: 100, message: 'Too many login attempts. Please try again after a minute.' });
 const otpSendLimiter = rateLimiter({ windowMs: 2 * 60 * 1000, max: 30, message: 'Too many OTP requests. Please try again after 2 minutes.' });
@@ -37,6 +38,8 @@ router.delete('/account', protect, deleteAccount);
 router.post('/refresh', refreshToken);
 router.post('/logout', logoutUser);
 router.get('/me', protect, getMe);
+router.get('/profile', protect, getMe);
+router.put('/profile', protect, profileController.updateProfile);
 
 // Centralized Session Management Routes
 router.get('/sessions', protect, getSessions);

@@ -143,6 +143,21 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                   try { setUser(JSON.parse(updatedUserStr)); } catch (e) {}
                 }
               }
+            } else {
+              // Silently fetch freshest user profile from /auth/me to sync fields like gender
+              apiFetch('/auth/me').then(async (res) => {
+                if (res.ok) {
+                  const meData = await res.json().catch(() => null);
+                  const freshUser = meData?.data?.user || meData?.data;
+                  if (freshUser) {
+                    setUser(prev => ({ ...(prev || {}), ...freshUser }));
+                    try {
+                      const merged = { ...(parsedUser || {}), ...freshUser };
+                      localStorage.setItem('spy_user', JSON.stringify(merged));
+                    } catch (e) {}
+                  }
+                }
+              }).catch(() => {});
             }
           }
         } catch (err) {

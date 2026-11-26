@@ -56,62 +56,71 @@ const runSeeder = async (isCalledFromApp = true) => {
 
   try {
     // ============================================
-    // ADMIN CONFIGURATION
+    // SEED ACCOUNTS CONFIGURATION (ADMIN & USER)
     // ============================================
 
-    const adminEmail = (
-      process.env.ADMIN_EMAIL || 'admin@spysalon.com'
-    ).trim().toLowerCase();
+    const adminEmail = (process.env.ADMIN_EMAIL || 'admin@spysalon.com').trim().toLowerCase();
+    const adminPassword = process.env.ADMIN_PASSWORD || 'admin@1234';
+    const adminPhone = process.env.ADMIN_PHONE || '+91 98765 00000';
 
-    const adminPassword = process.env.ADMIN_PASSWORD;
-    if (!adminPassword) {
-      console.log('[Seed] ADMIN_PASSWORD environment variable not set. Skipping default admin seed setup.');
-      return;
-    }
+    const verificationEmail = (process.env.VERIFICATION_USER_EMAIL || 'verification@gmail.com').trim().toLowerCase();
+    const verificationPassword = process.env.VERIFICATION_USER_PASSWORD || 'verify@123';
+    const verificationPhone = process.env.VERIFICATION_USER_PHONE || '+91 90674 52390';
 
-    const adminPhone =
-      process.env.ADMIN_PHONE || '+91 98765 00000';
-
-    // ============================================
-    // FIND EXISTING ADMIN
-    // ============================================
-
-    let admin = await User.findOne({
-      email: adminEmail
-    });
-
-    // ============================================
-    // CREATE ADMIN IF NOT EXISTS
-    // ============================================
-
-    if (!admin) {
-      admin = await User.create({
+    const seedAccounts = [
+      // 1. Primary Executive Administrator Account
+      {
         name: 'Executive Administrator',
         email: adminEmail,
         phone: adminPhone,
         password: adminPassword,
         role: 'admin',
+        gender: 'Female',
         isVerified: true
-      });
+      },
+      // 2. Verification Customer Account (role: user/customer)
+      {
+        name: 'Verification User',
+        email: verificationEmail,
+        phone: verificationPhone,
+        password: verificationPassword,
+        role: 'customer',
+        gender: 'Female',
+        isVerified: true
+      }
+    ];
 
-      console.log(
-        `[Seed] Admin account created: ${adminEmail}`
-      );
-    } else {
-      // ============================================
-      // UPDATE EXISTING ADMIN
-      // ============================================
+    // ============================================
+    // CREATE OR UPDATE SEED ACCOUNTS
+    // ============================================
 
-      admin.password = adminPassword;
-      admin.phone = adminPhone;
-      admin.role = 'admin';
-      admin.isVerified = true;
+    for (const acc of seedAccounts) {
+      let existingUser = await User.findOne({ email: acc.email });
 
-      await admin.save();
+      if (!existingUser) {
+        await User.create({
+          name: acc.name,
+          email: acc.email,
+          phone: acc.phone,
+          password: acc.password,
+          role: acc.role,
+          gender: acc.gender,
+          isVerified: acc.isVerified
+        });
 
-      console.log(
-        `[Seed] Admin account updated successfully: ${adminEmail}`
-      );
+        console.log(`[Seed] ${acc.role.toUpperCase()} account created: ${acc.email} (role: ${acc.role})`);
+      } else {
+        existingUser.name = acc.name;
+        existingUser.password = acc.password;
+        existingUser.phone = acc.phone;
+        existingUser.role = acc.role;
+        existingUser.gender = existingUser.gender || acc.gender;
+        existingUser.isVerified = acc.isVerified;
+
+        await existingUser.save();
+
+        console.log(`[Seed] ${acc.role.toUpperCase()} account updated: ${acc.email} (role: ${acc.role})`);
+      }
     }
 
     // ============================================

@@ -72,6 +72,8 @@ app.use(cors({
       corsOrigins.includes(origin) || 
       process.env.NODE_ENV === 'development' || 
       origin.startsWith('http://192.168.') || 
+      origin.startsWith('http://10.') || 
+      /^https?:\/\/172\.(1[6-9]|2[0-9]|3[0-1])\./.test(origin) ||
       origin.startsWith('http://localhost') || 
       origin.startsWith('http://127.0.0.1')
     ) {
@@ -144,8 +146,8 @@ const startServer = async () => {
     const server = http.createServer(app);
     initSocket(server);
     
-    server.listen(PORT, () => {
-      console.log(`[SPY Salon Enterprise REST API & Realtime Server]: Running on port ${PORT}`);
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`[SPY Salon Enterprise REST API & Realtime Server]: Running on port ${PORT} (0.0.0.0)`);
     });
   } catch (err) {
     console.error(`[FATAL ERROR]: Server failed to start: ${err.message}`);

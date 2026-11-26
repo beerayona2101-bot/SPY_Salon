@@ -53,6 +53,18 @@ const ProfileImageModal = dynamic(() => import('@/components/profile/ProfileImag
   ssr: false
 });
 
+const normalizeGender = (g?: string): string => {
+  if (!g) return 'Female';
+  const trimmed = String(g).trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'female' || lower === 'women' || lower === 'woman') return 'Female';
+  if (lower === 'male' || lower === 'men' || lower === 'man') return 'Male';
+  if (lower === 'other') return 'Other';
+  if (lower === 'non-binary' || lower === 'nonbinary') return 'Non-Binary';
+  if (lower === 'prefer not to say' || lower === 'prefernottosay') return 'Prefer Not to Say';
+  return trimmed;
+};
+
 interface AppointmentRecord {
   _id: string;
   bookingId: string;
@@ -125,6 +137,7 @@ function UserProfileContent() {
   });
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [hasInitializedForm, setHasInitializedForm] = useState(false);
 
   // Change Password Form State
   const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
@@ -172,12 +185,12 @@ function UserProfileContent() {
 
   // Initialize edit form when user loads
   useEffect(() => {
-    if (user) {
+    if (user && !hasInitializedForm) {
       setEditForm({
         name: user.name || '',
         phone: user.phone || '',
         email: user.email || '',
-        gender: user.gender || 'Female',
+        gender: normalizeGender(user.gender),
         dob: user.dob || '1995-06-15',
         anniversary: user.anniversary || '',
         address: user.address || 'Jubilee Hills, Road No. 36, Hyderabad',
@@ -185,6 +198,7 @@ function UserProfileContent() {
         preferredLanguage: user.preferredLanguage || 'English',
         preferredCommunication: user.preferredCommunication || 'WhatsApp'
       });
+      setHasInitializedForm(true);
 
       if (user.notificationPreferences) {
         setNotifPrefs({
@@ -195,7 +209,7 @@ function UserProfileContent() {
         });
       }
     }
-  }, [user]);
+  }, [user, hasInitializedForm]);
 
   // Reschedule Request Modal State
   const [rescheduleModalApp, setRescheduleModalApp] = useState<AppointmentRecord | null>(null);
@@ -285,12 +299,34 @@ function UserProfileContent() {
       const phone = user?.phone || '';
       const userId = (user as any)?._id || user?.id || '';
 
-      const [appRes, memRes, pkgRes] = await Promise.all([
+      const [appRes, memRes, pkgRes, meRes] = await Promise.all([
         apiFetch(`${API_BASE_URL}/user/appointments?email=${encodeURIComponent(email)}&phone=${encodeURIComponent(phone)}${userId ? `&userId=${userId}` : ''}`)
           .then(r => r.json()).catch(() => ({ data: [] })),
         apiFetch(`${API_BASE_URL}/user/membership`).then(r => r.json()).catch(() => ({ hasActiveMembership: false })),
-        apiFetch(`${API_BASE_URL}/user/profile/packages?email=${encodeURIComponent(email)}`).then(r => r.json()).catch(() => ({ data: [] }))
+        apiFetch(`${API_BASE_URL}/user/profile/packages?email=${encodeURIComponent(email)}`).then(r => r.json()).catch(() => ({ data: [] })),
+        apiFetch('/auth/me').then(r => r.json()).catch(() => null)
       ]);
+
+      if (meRes && meRes.success && meRes.data) {
+        const freshUser = meRes.data.user || meRes.data;
+        updateProfileUser(freshUser);
+        if (!hasInitializedForm) {
+          setEditForm(prev => ({
+            ...prev,
+            name: freshUser.name || prev.name,
+            phone: freshUser.phone || prev.phone,
+            email: freshUser.email || prev.email,
+            gender: normalizeGender(freshUser.gender),
+            dob: freshUser.dob || prev.dob,
+            anniversary: freshUser.anniversary || prev.anniversary,
+            address: freshUser.address || prev.address,
+            emergencyContact: freshUser.emergencyContact || prev.emergencyContact,
+            preferredLanguage: freshUser.preferredLanguage || prev.preferredLanguage,
+            preferredCommunication: freshUser.preferredCommunication || prev.preferredCommunication,
+          }));
+          setHasInitializedForm(true);
+        }
+      }
 
       if (appRes.data) setAppointments(appRes.data);
       if (pkgRes.data && Array.isArray(pkgRes.data)) {
@@ -315,10 +351,11 @@ function UserProfileContent() {
   // Avatar Upload Handler
   const handleSaveAvatar = async (imageBase64: string) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/user/profile/avatar`, {
+      const res = await apiFetch('/user/profile/avatar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          avatar: imageBase64,
           imageBase64,
           email: user?.email,
           phone: user?.phone
@@ -339,7 +376,7 @@ function UserProfileContent() {
   // Avatar Remove Handler
   const handleRemoveAvatar = async () => {
     try {
-      await fetch(`${API_BASE_URL}/user/profile/avatar`, {
+      await apiFetch('/user/profile/avatar', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: user?.email })
@@ -353,24 +390,43 @@ function UserProfileContent() {
   // Save Profile Details Handler
   const handleSaveProfileDetails = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProfile) return;
     setIsSavingProfile(true);
     setProfileMsg(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/user/profile/details`, {
+      const payload = {
+        ...editForm,
+        gender: normalizeGender(editForm.gender),
+        notificationPreferences: notifPrefs
+      };
+      const res = await apiFetch('/user/profile/details', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...editForm,
-          notificationPreferences: notifPrefs
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
-      if (data.success && data.data) {
+      if (res.ok && data.success && data.data) {
         updateProfileUser(data.data);
-        setProfileMsg({ type: 'success', text: 'Profile details & preferences updated successfully!' });
+        const savedGender = normalizeGender(data.data.gender);
+        setEditForm(prev => ({
+          ...prev,
+          name: data.data.name ?? prev.name,
+          phone: data.data.phone ?? prev.phone,
+          email: data.data.email ?? prev.email,
+          gender: savedGender,
+          dob: data.data.dob ?? prev.dob,
+          anniversary: data.data.anniversary ?? prev.anniversary,
+          address: data.data.address ?? prev.address,
+          emergencyContact: data.data.emergencyContact ?? prev.emergencyContact,
+          preferredLanguage: data.data.preferredLanguage ?? prev.preferredLanguage,
+          preferredCommunication: data.data.preferredCommunication ?? prev.preferredCommunication,
+        }));
+        setProfileMsg({ type: 'success', text: 'Profile updated successfully.' });
+      } else {
+        setProfileMsg({ type: 'error', text: data?.message || 'Failed to update profile. Please try again.' });
       }
-    } catch (e) {
-      setProfileMsg({ type: 'error', text: 'Failed to update profile. Please try again.' });
+    } catch (e: any) {
+      setProfileMsg({ type: 'error', text: e?.message || 'Failed to update profile. Please try again.' });
     } finally {
       setIsSavingProfile(false);
     }
@@ -386,7 +442,7 @@ function UserProfileContent() {
     }
     setIsSavingPassword(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/user/profile/change-password`, {
+      const res = await apiFetch('/user/profile/change-password', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -395,7 +451,7 @@ function UserProfileContent() {
         })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setPasswordMsg({ type: 'success', text: 'Password changed successfully!' });
         setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
       } else {
@@ -411,7 +467,7 @@ function UserProfileContent() {
   // Book Session from Package Handler
   const handleBookPackageSession = async (pkg: PackageRecord) => {
     try {
-      await fetch(`${API_BASE_URL}/user/profile/packages/book`, {
+      await apiFetch('/user/profile/packages/book', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -716,6 +772,7 @@ function UserProfileContent() {
                 >
                   <option value="Female">Female</option>
                   <option value="Male">Male</option>
+                  <option value="Other">Other</option>
                   <option value="Non-Binary">Non-Binary</option>
                   <option value="Prefer Not to Say">Prefer Not to Say</option>
                 </select>

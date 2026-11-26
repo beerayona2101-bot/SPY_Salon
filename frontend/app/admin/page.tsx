@@ -523,7 +523,8 @@ function AdminDashboardContent() {
     { id: '7', label: 'VIP Membership', url: '/membership', isExternal: false, isActive: true, category: 'Quick Link' },
     { id: '8', label: 'Career Opportunities', url: '/careers', isExternal: false, isActive: true, category: 'Quick Link' },
     { id: '9', label: 'Privacy Policy', url: '/privacy', isExternal: false, isActive: true, category: 'Legal' },
-    { id: '10', label: 'Terms & Conditions', url: '/terms', isExternal: false, isActive: true, category: 'Legal' }
+    { id: '10', label: 'Terms & Conditions', url: '/terms', isExternal: false, isActive: true, category: 'Legal' },
+    { id: '11', label: 'Delete Account', url: '/delete-account', isExternal: false, isActive: true, category: 'Legal' }
   ];
 
   // Website Footer Links State

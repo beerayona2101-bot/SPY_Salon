@@ -36,7 +36,8 @@ export default function Footer() {
     { id: '7', label: 'VIP Membership', url: '/membership', isActive: true },
     { id: '8', label: 'Career Opportunities', url: '/careers', isActive: true },
     { id: '9', label: 'Privacy Policy', url: '/privacy-policy', isActive: true },
-    { id: '10', label: 'Terms & Conditions', url: '/terms-and-conditions', isActive: true }
+    { id: '10', label: 'Terms & Conditions', url: '/terms-and-conditions', isActive: true },
+    { id: '11', label: 'Delete Account', url: '/delete-account', isActive: true }
   ];
 
   const [websiteLinks, setWebsiteLinks] = useState<any[]>(DEFAULT_WEBSITE_LINKS);
@@ -233,9 +234,7 @@ export default function Footer() {
           <div className="flex flex-wrap items-center space-x-6">
             <Link href="/privacy-policy" className="footer-legal-link text-gray-400 hover:text-rosegold-400 transition-colors font-medium">Privacy Policy</Link>
             <Link href="/terms-and-conditions" className="footer-legal-link text-gray-400 hover:text-rosegold-400 transition-colors font-medium">Terms & Conditions</Link>
-            {isCustomerLoggedIn && (
-              <Link href="/delete-account" className="footer-legal-link text-gray-400 hover:text-red-400 transition-colors font-medium">Delete Account</Link>
-            )}
+            <Link href="/delete-account" className="footer-legal-link text-gray-400 hover:text-rosegold-400 transition-colors font-medium">Delete Account</Link>
           </div>
         </div>
 
