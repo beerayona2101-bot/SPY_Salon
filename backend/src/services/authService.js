@@ -21,23 +21,19 @@ const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET;
 const JWT_REFRESH_EXPIRE = process.env.JWT_REFRESH_EXPIRE || '7d';
 
 class AuthService {
-  // Generate Access Token (Short-Lived 15m)
+  // Generate Access Token (Short-Lived 15m, HS256 pinned, minimal payload)
   generateAccessToken(user) {
     return jwt.sign(
       {
         id: user._id || user.id,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        name: user.name,
-        branchId: user.branchId || null
+        tokenVersion: user.tokenVersion || 0
       },
       JWT_SECRET,
-      { expiresIn: JWT_EXPIRE }
+      { expiresIn: JWT_EXPIRE, algorithm: 'HS256' }
     );
   }
 
-  // Generate Refresh Token (Long-Lived 7d)
+  // Generate Refresh Token (Long-Lived 7d, HS256 pinned)
   generateRefreshToken(user) {
     return jwt.sign(
       { 
@@ -45,7 +41,7 @@ class AuthService {
         jti: crypto.randomBytes(16).toString('hex')
       },
       JWT_REFRESH_SECRET,
-      { expiresIn: JWT_REFRESH_EXPIRE }
+      { expiresIn: JWT_REFRESH_EXPIRE, algorithm: 'HS256' }
     );
   }
 
@@ -95,7 +91,6 @@ class AuthService {
 
     return await RefreshToken.create({
       user: user._id,
-      token: refreshToken,
       tokenHash: this.hashToken(refreshToken),
       expiresAt: expiresAtDate,
       deviceType: uaInfo.deviceType,
@@ -368,44 +363,25 @@ class AuthService {
     }
 
     try {
-      // 1. Verify Signature
-      const decoded = jwt.verify(token, JWT_REFRESH_SECRET);
+      // 1. Verify Signature (HS256 pinned)
+      const decoded = jwt.verify(token, JWT_REFRESH_SECRET, { algorithms: ['HS256'] });
       const tokenHash = this.hashToken(token);
 
-      // 2. Find Refresh Token Record in MongoDB
-      const tokenRecord = await RefreshToken.findOne({
-        $or: [{ token }, { tokenHash }]
-      });
+      // 2. Find Refresh Token Record in MongoDB by hash
+      const tokenRecord = await RefreshToken.findOne({ tokenHash });
 
       if (!tokenRecord) {
         throw ApiError.unauthorized('Invalid refresh token');
       }
 
-      // Check for 30-second Grace Window for recently rotated tokens (handles concurrent request bursts)
+      // Reuse detection: if a revoked token is presented, revoke all sessions and bump tokenVersion
       if (tokenRecord.isRevoked || tokenRecord.revokedAt) {
-        const revokedTime = tokenRecord.revokedAt ? new Date(tokenRecord.revokedAt).getTime() : 0;
-        const isWithinGracePeriod = (Date.now() - revokedTime) < 30000; // 30 seconds grace window
-
-        if (isWithinGracePeriod && tokenRecord.replacedByToken) {
-          const user = await User.findById(decoded.id);
-          if (user && user.status !== 'Inactive') {
-            const activeReplacement = await RefreshToken.findOne({
-              $or: [
-                { token: tokenRecord.replacedByToken },
-                { tokenHash: this.hashToken(tokenRecord.replacedByToken) }
-              ],
-              isRevoked: { $ne: true }
-            });
-
-            const activeRefToken = activeReplacement ? activeReplacement.token : tokenRecord.replacedByToken;
-            const newAccessToken = this.generateAccessToken(user);
-            user.password = undefined;
-            console.log(`[authService] Token refresh hit 30s grace window for user ${user.email}. Returning active replacement token.`);
-            return { token: newAccessToken, refreshToken: activeRefToken, user };
-          }
-        }
-
-        throw ApiError.unauthorized('Refresh token has expired or been revoked');
+        await RefreshToken.updateMany(
+          { user: tokenRecord.user, isRevoked: false },
+          { $set: { isRevoked: true, revokedAt: new Date() } }
+        );
+        await User.findByIdAndUpdate(tokenRecord.user, { $inc: { tokenVersion: 1 } });
+        throw ApiError.unauthorized('Refresh token reuse detected. All sessions revoked.');
       }
 
       if (new Date() > tokenRecord.expiresAt) {
@@ -422,10 +398,10 @@ class AuthService {
       const newAccessToken = this.generateAccessToken(user);
       const newRefreshToken = this.generateRefreshToken(user);
 
-      // 5. Update old token record as replaced/revoked
+      // 5. Update old token record as replaced/revoked (hash only, no plaintext token)
       tokenRecord.isRevoked = true;
       tokenRecord.revokedAt = new Date();
-      tokenRecord.replacedByToken = newRefreshToken;
+      tokenRecord.replacedByToken = this.hashToken(newRefreshToken);
       tokenRecord.lastActiveAt = new Date();
       await tokenRecord.save();
 
@@ -651,10 +627,9 @@ class AuthService {
     const query = { user: userId, isRevoked: false };
     if (currentRefreshToken) {
       const currentHash = this.hashToken(currentRefreshToken);
-      query.$and = [
-        { token: { $ne: currentRefreshToken } },
-        { tokenHash: { $ne: currentHash } }
-      ];
+      query.tokenHash = { $ne: currentHash };
+    } else {
+      await User.findByIdAndUpdate(userId, { $inc: { tokenVersion: 1 } });
     }
 
     await RefreshToken.updateMany(query, {

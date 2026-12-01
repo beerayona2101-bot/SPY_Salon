@@ -134,6 +134,7 @@ exports.changePassword = async (req, res, next) => {
     }
 
     user.password = newPassword;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     await RefreshToken.updateMany(

@@ -1,0 +1,32 @@
+const { z } = require('zod');
+const mongoose = require('mongoose');
+const ApiError = require('../utils/apiError');
+
+const objectIdSchema = z.string().refine((val) => mongoose.Types.ObjectId.isValid(val), {
+  message: 'Invalid ObjectId format'
+});
+
+const validate = (schemas = {}) => {
+  return (req, res, next) => {
+    try {
+      if (schemas.params) {
+        req.params = schemas.params.parse(req.params);
+      }
+      if (schemas.query) {
+        req.query = schemas.query.parse(req.query);
+      }
+      if (schemas.body) {
+        req.body = schemas.body.parse(req.body);
+      }
+      next();
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        const messages = err.errors.map((e) => `${e.path.join('.') || 'input'}: ${e.message}`);
+        return next(ApiError.badRequest(messages[0] || 'Invalid input', messages));
+      }
+      next(err);
+    }
+  };
+};
+
+module.exports = { z, objectIdSchema, validate };

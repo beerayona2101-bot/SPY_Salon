@@ -29,7 +29,7 @@ exports.protect = async (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     const user = await User.findById(decoded.id);
 
     if (!user) {
@@ -43,6 +43,13 @@ exports.protect = async (req, res, next) => {
       return res.status(401).json({
         success: false,
         message: 'Your account is deactivated. Please contact support.'
+      });
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session has been revoked. Please log in again.'
       });
     }
 
@@ -68,10 +75,10 @@ exports.optionalAuth = async (req, res, next) => {
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
       const user = await User.findById(decoded.id);
 
-      if (user && user.status !== 'Inactive') {
+      if (user && user.status !== 'Inactive' && (decoded.tokenVersion ?? 0) === (user.tokenVersion ?? 0)) {
         req.user = user;
       }
     } catch (e) {}

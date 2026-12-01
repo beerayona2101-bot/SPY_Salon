@@ -1,16 +1,20 @@
 ﻿/**
  * Centralized Error Handler Middleware for SPY Salon REST API
  */
+const crypto = require('crypto');
 const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
+const { logger } = require('../utils/logger');
 
 const errorHandler = (err, req, res, next) => {
+  const requestId = req.id || req.headers['x-request-id'] || crypto.randomUUID();
   let error = err;
 
   if (!(error instanceof ApiError)) {
     const statusCode = error.statusCode || error.status || 500;
-    const message = error.message || 'Internal Server Error';
-    error = new ApiError(message, statusCode, error.errors || [message]);
+    const isProd = process.env.NODE_ENV === 'production';
+    const message = (isProd && statusCode >= 500) ? 'Internal Server Error' : (error.message || 'Internal Server Error');
+    error = new ApiError(message, statusCode, isProd ? [] : (error.errors || [message]));
   }
 
   // Handle Mongoose Duplicate Key Error
@@ -34,11 +38,25 @@ const errorHandler = (err, req, res, next) => {
     error = ApiError.unauthorized('Authorization token has expired. Please refresh session.');
   }
 
-  if (process.env.NODE_ENV === 'development') {
-    console.error(`[API Error Log] ${req.method} ${req.originalUrl}:`, err);
+  if (error.statusCode >= 500 || process.env.NODE_ENV === 'development') {
+    logger.error({ requestId, method: req.method, url: req.originalUrl, err: err.message }, 'API Error');
   }
 
-  return ApiResponse.error(res, error.message, error.statusCode, error.errors);
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message,
+      requestId
+    });
+  }
+
+  return res.status(error.statusCode || 500).json({
+    success: false,
+    statusCode: error.statusCode || 500,
+    message: error.message,
+    requestId,
+    errors: error.errors
+  });
 };
 
 module.exports = errorHandler;

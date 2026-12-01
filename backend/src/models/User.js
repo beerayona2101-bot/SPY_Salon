@@ -23,8 +23,12 @@ const userSchema = new mongoose.Schema({
   password: {
     type: String,
     required: [true, 'Please provide a password'],
-    minlength: 6,
+    minlength: 8,
     select: false
+  },
+  tokenVersion: {
+    type: Number,
+    default: 0
   },
   role: {
     type: String,
@@ -43,8 +47,14 @@ const userSchema = new mongoose.Schema({
     type: Date,
     select: false
   },
-  resetPasswordToken: String,
-  resetPasswordExpire: Date,
+  resetPasswordToken: {
+    type: String,
+    select: false
+  },
+  resetPasswordExpire: {
+    type: Date,
+    select: false
+  },
   createdAt: {
     type: Date,
     default: Date.now
@@ -166,7 +176,7 @@ userSchema.pre('save', async function (next) {
   if (/^\$2[ayb]\$\d+\$/.test(this.password)) {
     return next();
   }
-  const salt = await bcrypt.genSalt(10);
+  const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
   next();
 });
