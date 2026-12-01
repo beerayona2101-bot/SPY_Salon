@@ -174,3 +174,26 @@ All routes use `protect` + `authorize('employee', 'admin', 'manager', 'reception
 2. **Auth & Foundation (High)**: Harden `server.js` (CSP, CORS, `100kb` limit, `hpp`, `trust proxy`, `express-rate-limit`), fix OTP (`crypto.randomInt`, no logs, 5-attempt limit, generic errors), require `currentPassword` in `change-password`, pin `HS256` + `tokenVersion`, remove plaintext `RefreshToken`.
 3. **Concurrency & Scoping (High/Medium)**: Add atomic double-booking protection, `branchId` scoping for `manager`/`receptionist`, `zod` `.strict()` validation, regex escaping, and Socket.IO auth.
 4. **Mobile & Tests**: Migrate `mobile_app` tokens to `flutter_secure_storage`, enable R8 minification, and set up Jest + Supertest + `mongodb-memory-server` with the auto-route 401 test.
+
+---
+
+## 6. Permission Matrix (`Role x Action x Resource`) — Phase 1B
+
+> **Roles in codebase**: `admin` (platform/owner), `manager` (branch manager), `receptionist` (front-desk branch staff), `employee` (stylist/specialist), `customer` (client).
+
+| Resource | Action | `admin` | `manager` | `receptionist` | `employee` | `customer` |
+|---|---|---|---|---|---|---|
+| **Appointments** (`/admin/appointments`) | List / Create / Update / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | — (403) | — (403) |
+| **Appointments** (`/employee/appointments`) | View / Walk-in / Status / Reschedule | All branches | Own `branchId` | Own `branchId` | Own `branchId` / assigned | — (403) |
+| **Appointments** (`/user/appointments`, `/user/history`) | View own / Cancel / Reschedule | Own / Admin | — | — | — | Own only (404 cross-user) |
+| **Employees** (`/admin/employees`) | List / View / Create / Update / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | — (403) | — (403) |
+| **Customers** (`/admin/customers`) | List / Create / Update / Delete | All branches | Own `branchId` only | Own `branchId` only | — (403) | — (403) |
+| **Services & Offers** (`/admin/services`, `/admin/offers`) | CRUD | Yes | Own `branchId` / Global | Own `branchId` / Global | — (403) | Read public only |
+| **Transactions & Payrolls** (`/admin/transactions`, `/admin/payrolls`) | List / Create / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | View own payrolls (`/employee/payrolls`) | — (403) |
+| **Leaves & Attendance** (`/admin/leaves`, `/admin/attendance`) | Approve / Reject / Record | All branches | Own `branchId` only | Own `branchId` only | Clock-in/out & own leaves (`/employee/*`) | — (403) |
+| **Enquiry Templates** (`/enquiry-templates/admin`) | CRUD | Yes | Yes | — (403) | — (403) | Read public only (403 admin) |
+| **Uploads** (`/upload/single`, `/multiple`) | Upload JPEG/PNG/WebP | Yes | Yes | Yes | Yes | — (403) |
+| **Notifications & Device Tokens** (`/notifications/*`) | Read / Mark / Delete / Register | Own + Admin/All | Own + Admin/All | Own | Own | Own only (404 cross-user) |
+| **Memberships** (`/membership/*`) | Create Order / Purchase / Cancel / View Own | Own + Admin analytics | Own + Admin analytics | Own only | Own only | Own only (404 cross-user) |
+| **Own Profile & Password** (`/user/profile/*`, `/auth/change-password`) | Update / Change Password (requires `currentPassword`) | Own | Own | Own | Own | Own |
+

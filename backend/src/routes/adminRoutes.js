@@ -2,11 +2,13 @@ const express = require('express');
 const router = express.Router();
 const adminController = require('../controllers/adminController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
+const { scopeToBranch } = require('../middlewares/scopeMiddleware');
 const { validateRequest } = require('../middlewares/validateRequest');
 
-// Protect all administrative routes
+// Protect all administrative routes and enforce central branch scoping
 router.use(protect);
 router.use(authorize('admin', 'manager', 'receptionist'));
+router.use(scopeToBranch);
 
 // Analytics & Reports
 router.get('/landing-settings', adminController.getAdminLandingSettings);
