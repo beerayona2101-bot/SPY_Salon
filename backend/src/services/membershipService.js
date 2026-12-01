@@ -6,8 +6,11 @@ const crypto = require('crypto');
 const MembershipPlan = require('../models/MembershipPlan');
 const CustomerMembership = require('../models/CustomerMembership');
 const MembershipTransaction = require('../models/MembershipTransaction');
+const WebhookEvent = require('../models/WebhookEvent');
+const Offer = require('../models/Offer');
 const User = require('../models/User');
 const notificationService = require('./notificationService');
+const { validateAndComputeCoupon } = require('../utils/couponHelper');
 
 const getGatewaySecret = () => {
   return process.env.RAZORPAY_KEY_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '';
@@ -192,7 +195,7 @@ const getPlanByCode = async (code) => {
 /**
  * Create a Pending Membership Order (server computes price from DB)
  */
-const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly', paymentMethod = 'UPI / Online Gateway' }) => {
+const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly', paymentMethod = 'UPI / Online Gateway', couponCode = null }) => {
   const plan = await getPlanByCode(planCode);
   if (!plan) {
     const err = new Error('Invalid membership plan selected.');
@@ -201,7 +204,16 @@ const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly',
   }
 
   const cleanCycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
-  const amount = cleanCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice;
+  const baseAmount = cleanCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice;
+  const { offer, discountAmount, finalAmount: amount } = await validateAndComputeCoupon({
+    couponCode,
+    baseAmount,
+    userId: user._id,
+    customerPhone: user.phone,
+    customerEmail: user.email,
+    scope: 'membership'
+  });
+
   const orderId = 'ORD-MB-' + crypto.randomBytes(10).toString('hex');
   const transactionId = 'TXN-MB-' + crypto.randomBytes(8).toString('hex');
   const membershipId = 'MEMB-' + crypto.randomInt(100000, 1000000);
@@ -218,6 +230,8 @@ const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly',
     planCode: plan.code,
     planName: plan.name,
     amount,
+    discountAmount,
+    couponCode: offer ? offer.code : null,
     billingCycle: cleanCycle,
     paymentMethod,
     paymentStatus: 'Pending',
@@ -230,6 +244,8 @@ const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly',
     transactionId: pendingTxn.transactionId,
     membershipId: pendingTxn.membershipId,
     amount: pendingTxn.amount,
+    discountAmount: pendingTxn.discountAmount,
+    couponCode: pendingTxn.couponCode,
     currency: 'INR',
     planCode: plan.code,
     planName: plan.name,
@@ -250,11 +266,16 @@ const activatePaidOrder = async ({ order, paymentId, paymentMethod, app = null }
   }
 
   const isYearly = order.billingCycle === 'yearly';
-  const expectedPrice = isYearly ? plan.yearlyPrice : plan.monthlyPrice;
+  const basePrice = isYearly ? plan.yearlyPrice : plan.monthlyPrice;
+  const expectedPrice = Math.max(0, Number(basePrice) - Number(order.discountAmount || 0));
   if (Number(order.amount) !== Number(expectedPrice)) {
     const err = new Error('Order amount mismatch against plan price.');
     err.statusCode = 400;
     throw err;
+  }
+
+  if (order.couponCode) {
+    await Offer.updateOne({ code: order.couponCode }, { $inc: { usedCount: 1 } });
   }
 
   const startDate = new Date();
@@ -433,9 +454,9 @@ const purchaseMembership = async ({
 };
 
 /**
- * Authoritative Webhook Handler for Membership Payment Verification
+ * Authoritative Webhook Handler for Membership Payment Verification (raw bytes + event deduplication)
  */
-const processMembershipWebhook = async ({ rawBody, signature, payload, app = null }) => {
+const processMembershipWebhook = async ({ rawBody, signature, eventId = null, app = null }) => {
   const secret = getWebhookSecret();
   if (!secret) {
     const err = new Error('Payment webhook secret is not configured.');
@@ -443,13 +464,24 @@ const processMembershipWebhook = async ({ rawBody, signature, payload, app = nul
     throw err;
   }
 
-  const bodyToSign = typeof rawBody === 'string' || Buffer.isBuffer(rawBody)
-    ? rawBody
-    : JSON.stringify(payload || {});
+  if (!Buffer.isBuffer(rawBody)) {
+    const err = new Error('Webhook requires raw byte body.');
+    err.statusCode = 400;
+    throw err;
+  }
 
-  if (!verifyHmacTimingSafe(bodyToSign, signature, secret)) {
+  if (!verifyHmacTimingSafe(rawBody, signature, secret)) {
     const err = new Error('Invalid webhook signature.');
     err.statusCode = 401;
+    throw err;
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString('utf8'));
+  } catch (e) {
+    const err = new Error('Invalid webhook JSON payload.');
+    err.statusCode = 400;
     throw err;
   }
 
@@ -462,6 +494,17 @@ const processMembershipWebhook = async ({ rawBody, signature, payload, app = nul
     const err = new Error('Missing orderId or paymentId in webhook payload.');
     err.statusCode = 400;
     throw err;
+  }
+
+  // Event deduplication
+  const dedupKey = `membership:${eventId || `${orderId}:${paymentId}:${status}`}`;
+  try {
+    await WebhookEvent.create({ eventKey: dedupKey });
+  } catch (dupErr) {
+    if (dupErr && dupErr.code === 11000) {
+      return { idempotent: true, deduplicated: true };
+    }
+    throw dupErr;
   }
 
   if (status && !['captured', 'paid', 'succeeded'].includes(status)) {

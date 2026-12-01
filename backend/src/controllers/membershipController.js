@@ -52,7 +52,7 @@ exports.getPlanDetails = async (req, res) => {
 // POST /api/v1/membership/create-order
 exports.createOrder = async (req, res) => {
   try {
-    const { planCode, billingCycle, paymentMethod } = req.body;
+    const { planCode, billingCycle, paymentMethod, couponCode } = req.body;
     if (!planCode) {
       return res.status(400).json({
         success: false,
@@ -64,7 +64,8 @@ exports.createOrder = async (req, res) => {
       user: req.user,
       planCode,
       billingCycle: billingCycle || 'monthly',
-      paymentMethod: paymentMethod || 'UPI / Online Gateway'
+      paymentMethod: paymentMethod || 'UPI / Online Gateway',
+      couponCode: couponCode || null
     });
 
     return res.status(201).json({
@@ -118,10 +119,12 @@ exports.purchase = async (req, res) => {
 exports.handlePaymentWebhook = async (req, res) => {
   try {
     const signature = req.headers['x-razorpay-signature'] || req.headers['x-payment-signature'] || '';
+    const eventId = req.headers['x-razorpay-event-id'] || req.headers['x-webhook-event-id'] || null;
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
     const result = await membershipService.processMembershipWebhook({
-      rawBody: req.rawBody,
+      rawBody,
       signature,
-      payload: req.body,
+      eventId,
       app: req.app
     });
 

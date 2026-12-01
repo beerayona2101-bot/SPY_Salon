@@ -7,6 +7,9 @@ const offerSchema = new mongoose.Schema({
   description: { type: String, required: true },
   validUntil: { type: Date, required: true },
   applicableServices: [{ type: String }],
+  usageLimit: { type: Number, default: null },
+  usedCount: { type: Number, default: 0 },
+  perUserLimit: { type: Number, default: 1 },
   isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 

@@ -44,12 +44,9 @@ let adminToken, staffToken, tokenA, tokenB;
 
 const buildTestApp = () => {
   const testApp = express();
-  testApp.use(express.json({
-    limit: '1mb',
-    verify: (req, res, buf) => {
-      req.rawBody = buf;
-    }
-  }));
+  testApp.use('/api/v1/membership/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
+  testApp.use('/api/v1/appointments/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
+  testApp.use(express.json({ limit: '1mb' }));
   testApp.use('/api/v1/auth', authRoutes);
   testApp.use('/api/v1/user/profile', profileRoutes);
   testApp.use('/api/v1/user', userRoutes);
@@ -264,6 +261,14 @@ test('5. public-book ignores client price and computes from DB Service', async (
   await Service.create({ name: 'Keratin Spa', slug: 'keratin-spa', category: 'Hair', price: 2500, discountPrice: 1999, durationMinutes: 60, isActive: true });
   await Employee.create({ name: 'Riya', empCode: 'EMP-2001', email: 'riya@spysalon.test', phone: '9990000020', role: 'Stylist', status: 'Active' });
 
+  const guestOtp = '654321';
+  await Otp.create({
+    identifier: '9888888888',
+    hashedOtp: crypto.createHash('sha256').update(guestOtp).digest('hex'),
+    expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+    purpose: 'verification'
+  });
+
   const res = await request(app)
     .post('/api/v1/appointments/public-book')
     .send({
@@ -275,6 +280,7 @@ test('5. public-book ignores client price and computes from DB Service', async (
       specialistName: 'Riya',
       appointmentDate: '2099-12-25',
       appointmentTime: '02:00 PM',
+      phoneOtp: guestOtp,
       price: 1
     });
   assert.equal(res.status, 201);

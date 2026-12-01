@@ -41,6 +41,14 @@ const membershipTransactionSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  discountAmount: {
+    type: Number,
+    default: 0
+  },
+  couponCode: {
+    type: String,
+    default: null
+  },
   billingCycle: {
     type: String,
     enum: ['monthly', 'yearly'],

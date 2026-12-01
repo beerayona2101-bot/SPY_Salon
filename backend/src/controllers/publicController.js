@@ -12,6 +12,9 @@ const LandingSettings = require('../models/LandingSettings');
 const ActivityLog = require('../models/ActivityLog');
 const Transaction = require('../models/Transaction');
 const Offer = require('../models/Offer');
+const Otp = require('../models/Otp');
+const WebhookEvent = require('../models/WebhookEvent');
+const { validateAndComputeCoupon } = require('../utils/couponHelper');
 const enquiryService = require('../services/enquiryService');
 const guestBookingService = require('../services/guestBookingService');
 const { isPastDateTimeKolkata, getKolkataCurrentDateStr } = require('../utils/timezoneHelper');
@@ -347,6 +350,56 @@ exports.bookAppointment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide all required booking fields.' });
     }
 
+    const normalizedPhone = String(customerPhone).trim();
+    const phoneDigits = normalizedPhone.replace(/\D/g, '').slice(-10);
+
+    // Unauthenticated guest bookings must verify phone OTP before confirming
+    if (!req.user) {
+      const providedOtp = req.body.phoneOtp || req.body.otp;
+      if (!providedOtp) {
+        return res.status(401).json({
+          success: false,
+          message: 'Phone OTP verification is required for guest bookings.'
+        });
+      }
+      const otpQueryIdentifiers = [normalizedPhone];
+      if (phoneDigits.length >= 7) otpQueryIdentifiers.push(phoneDigits);
+      const otpRecord = await Otp.findOne({
+        identifier: { $in: otpQueryIdentifiers },
+        purpose: { $in: ['verification', 'login'] }
+      });
+      if (!otpRecord || new Date() > otpRecord.expiresAt) {
+        if (otpRecord) await Otp.deleteOne({ _id: otpRecord._id });
+        return res.status(401).json({ success: false, message: 'Invalid or expired phone OTP.' });
+      }
+      if (otpRecord.attempts >= 5) {
+        await Otp.deleteOne({ _id: otpRecord._id });
+        return res.status(429).json({ success: false, message: 'Too many invalid OTP attempts. Please request a new code.' });
+      }
+      const hashedInput = crypto.createHash('sha256').update(String(providedOtp).trim()).digest('hex');
+      const aBuf = Buffer.from(otpRecord.hashedOtp, 'utf8');
+      const bBuf = Buffer.from(hashedInput, 'utf8');
+      if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+        otpRecord.attempts += 1;
+        await otpRecord.save();
+        return res.status(401).json({ success: false, message: 'Invalid or expired phone OTP.' });
+      }
+      await Otp.deleteOne({ _id: otpRecord._id });
+    }
+
+    // Cap pending unpaid bookings per phone number (max 2)
+    const pendingUnpaidCount = await Appointment.countDocuments({
+      customerPhone: normalizedPhone,
+      status: 'Pending',
+      paymentStatus: { $in: ['Unpaid', 'Pending'] }
+    });
+    if (pendingUnpaidCount >= 2) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many pending unpaid bookings for this phone number. Please complete or cancel an existing booking.'
+      });
+    }
+
     // MANDATORY BACKEND PAST-SLOT VALIDATION (Asia/Kolkata timezone)
     if (isPastDateTimeKolkata(appointmentDate, appointmentTime)) {
       return res.status(400).json({ 
@@ -605,7 +658,41 @@ exports.bookAppointment = async (req, res) => {
     }
 
     const additionalTotal = additionalServicesToSave.reduce((sum, s) => sum + Number(s.price || 0), 0);
-    const finalBillingAmount = serverCalculatedPrice + (Array.isArray(req.body.additionalServices) && req.body.additionalServices.length > 0 ? additionalTotal : 0);
+    const baseBookingTotal = serverCalculatedPrice + (Array.isArray(req.body.additionalServices) && req.body.additionalServices.length > 0 ? additionalTotal : 0);
+
+    // Server-side coupon validation (expiry, global usageLimit, perUserLimit)
+    let appliedOffer = null;
+    let discountAmount = 0;
+    let finalBillingAmount = baseBookingTotal;
+    if (req.body.couponCode) {
+      const couponResult = await validateAndComputeCoupon({
+        couponCode: req.body.couponCode,
+        baseAmount: baseBookingTotal,
+        serviceName: finalServiceName,
+        userId: req.user?._id || customer?._id || null,
+        customerPhone: normalizedPhone,
+        customerEmail: cleanCustEmail,
+        scope: 'booking'
+      });
+      appliedOffer = couponResult.offer;
+      discountAmount = couponResult.discountAmount;
+      finalBillingAmount = couponResult.finalAmount;
+    }
+
+    // Prevent Razorpay paymentId replay across bookings
+    let inlineGatewayPaymentId = null;
+    let inlineGatewayOrderId = null;
+    if (chosenPayment === 'Razorpay' && paymentDetails?.razorpay_payment_id) {
+      const existingByPay = await Appointment.findOne({ gatewayPaymentId: paymentDetails.razorpay_payment_id });
+      if (existingByPay) {
+        return res.status(409).json({ success: false, message: 'Payment ID has already been used for another booking.' });
+      }
+      if (initialPaymentStatus === 'Paid') {
+        inlineGatewayPaymentId = paymentDetails.razorpay_payment_id;
+        inlineGatewayOrderId = paymentDetails.razorpay_order_id || null;
+      }
+    }
+
     const computedSlotKeys = generateSlotKeys(chosenSpecialist, appointmentDate, appointmentTime, totalDurationMins);
 
     const newAppointment = await Appointment.create({
@@ -622,7 +709,11 @@ exports.bookAppointment = async (req, res) => {
       packageTier: packageTierVal,
       packageName: packageTierVal,
       price: finalBillingAmount,
+      discountAmount,
+      couponCode: appliedOffer ? appliedOffer.code : null,
       finalAmount: finalBillingAmount,
+      gatewayOrderId: inlineGatewayOrderId,
+      ...(inlineGatewayPaymentId ? { gatewayPaymentId: inlineGatewayPaymentId } : {}),
       specialistName: chosenSpecialist,
       slotKeys: computedSlotKeys,
       bookingDateTime,
@@ -637,6 +728,10 @@ exports.bookAppointment = async (req, res) => {
       status: 'Pending',
       customerId: customer ? customer._id.toString() : null
     });
+
+    if (appliedOffer) {
+      await Offer.updateOne({ _id: appliedOffer._id }, { $inc: { usedCount: 1 } });
+    }
 
     // Dispatch Targeted Notification to Assigned Employee or Broadcast to All Employees
     try {
@@ -845,5 +940,240 @@ exports.submitContact = async (req, res) => {
       message: 'Failed to process inquiry submission.',
       error: error.message 
     });
+  }
+};
+
+/**
+ * POST /api/v1/appointments/create-order
+ * Creates a Pending booking + server-computed Razorpay orderId (never trusts client price).
+ */
+exports.createBookingOrder = async (req, res, next) => {
+  try {
+    const {
+      customerName,
+      customerPhone,
+      customerEmail,
+      branch,
+      service,
+      appointmentDate,
+      appointmentTime,
+      couponCode
+    } = req.body;
+
+    if (!customerName || !customerPhone || !service || !appointmentDate || !appointmentTime) {
+      return res.status(400).json({ success: false, message: 'Missing required booking fields.' });
+    }
+
+    const normalizedPhone = String(customerPhone).trim();
+    const pendingUnpaidCount = await Appointment.countDocuments({
+      customerPhone: normalizedPhone,
+      status: 'Pending',
+      paymentStatus: { $in: ['Unpaid', 'Pending'] }
+    });
+    if (pendingUnpaidCount >= 2) {
+      return res.status(429).json({
+        success: false,
+        message: 'Too many pending unpaid bookings for this phone number.'
+      });
+    }
+
+    const rawServiceName = String(service || '').trim();
+    const cleanServiceName = rawServiceName.replace(/\s*\([^)]*\)/g, '').trim();
+    const serviceDoc = await Service.findOne({
+      $or: [
+        { name: new RegExp(`^${rawServiceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+        { name: new RegExp(`^${cleanServiceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+        ...(mongoose.Types.ObjectId.isValid(rawServiceName) ? [{ _id: rawServiceName }] : [])
+      ]
+    });
+    if (!serviceDoc) {
+      return res.status(400).json({ success: false, message: `Requested service "${service}" not found.` });
+    }
+
+    const baseAmount = Number(serviceDoc.discountPrice || serviceDoc.price || 0);
+    const { offer, discountAmount, finalAmount } = await validateAndComputeCoupon({
+      couponCode,
+      baseAmount,
+      serviceName: serviceDoc.name,
+      userId: req.user?._id || null,
+      customerPhone: normalizedPhone,
+      customerEmail: customerEmail ? String(customerEmail).trim().toLowerCase() : null,
+      scope: 'booking'
+    });
+
+    const bookingId = 'SPY-' + crypto.randomInt(100000, 1000000);
+    const orderId = 'ORD-APT-' + crypto.randomBytes(10).toString('hex');
+
+    const appointment = await Appointment.create({
+      bookingId,
+      customerName: String(customerName).trim(),
+      customerPhone: normalizedPhone,
+      customerEmail: customerEmail ? String(customerEmail).trim().toLowerCase() : '',
+      branch: branch || 'Jubilee Hills',
+      service: serviceDoc.name,
+      services: [{
+        serviceId: serviceDoc._id.toString(),
+        name: serviceDoc.name,
+        price: baseAmount,
+        durationMinutes: serviceDoc.durationMinutes || 30
+      }],
+      totalDuration: serviceDoc.durationMinutes || 30,
+      price: finalAmount,
+      discountAmount,
+      couponCode: offer ? offer.code : null,
+      finalAmount,
+      appointmentDate,
+      appointmentTime,
+      paymentMethod: 'Razorpay',
+      paymentStatus: 'Pending',
+      status: 'Pending',
+      gatewayOrderId: orderId,
+      customerId: req.user?._id ? req.user._id.toString() : null
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        bookingId: appointment.bookingId,
+        orderId,
+        amount: finalAmount,
+        discountAmount,
+        couponCode: appointment.couponCode,
+        currency: 'INR'
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/appointments/verify-payment
+ * Verifies Razorpay signature (timingSafeEqual), orderId, owner/phone, server amount, and idempotent paymentId (replay = 409).
+ */
+exports.verifyBookingPayment = async (req, res, next) => {
+  try {
+    const { bookingId, orderId, paymentId, signature, customerPhone, amount } = req.body;
+    if (!bookingId || !orderId || !paymentId || !signature) {
+      return res.status(400).json({ success: false, message: 'bookingId, orderId, paymentId, and signature are required.' });
+    }
+
+    const secret = process.env.RAZORPAY_KEY_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '';
+    if (!secret) {
+      return res.status(503).json({ success: false, message: 'Payment gateway verification is not configured.' });
+    }
+
+    const expected = crypto.createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
+    const expBuf = Buffer.from(expected, 'utf8');
+    const sigBuf = Buffer.from(String(signature), 'utf8');
+    if (expBuf.length !== sigBuf.length || !crypto.timingSafeEqual(expBuf, sigBuf)) {
+      return res.status(400).json({ success: false, message: 'Invalid payment signature.' });
+    }
+
+    // Replay protection: if paymentId already exists on a different booking -> 409
+    const existingByPayment = await Appointment.findOne({ gatewayPaymentId: paymentId });
+    if (existingByPayment) {
+      if (existingByPayment.bookingId !== bookingId || existingByPayment.gatewayOrderId !== orderId) {
+        return res.status(409).json({ success: false, message: 'Payment ID has already been used for another booking.' });
+      }
+      return res.status(200).json({ success: true, idempotent: true, data: existingByPayment });
+    }
+
+    const appointment = await Appointment.findOne({ bookingId, gatewayOrderId: orderId });
+    if (!appointment) {
+      return res.status(404).json({ success: false, message: 'Booking order not found.' });
+    }
+
+    // Owner/phone verification
+    if (req.user && appointment.customerId && appointment.customerId !== req.user._id.toString()) {
+      return res.status(404).json({ success: false, message: 'Booking order not found.' });
+    }
+    if (customerPhone) {
+      const reqDigits = String(customerPhone).replace(/\D/g, '').slice(-10);
+      const appDigits = String(appointment.customerPhone || '').replace(/\D/g, '').slice(-10);
+      if (reqDigits && appDigits && reqDigits !== appDigits) {
+        return res.status(403).json({ success: false, message: 'Phone number does not match booking owner.' });
+      }
+    }
+
+    // Server amount verification
+    if (amount !== undefined && Number(amount) !== Number(appointment.finalAmount)) {
+      return res.status(400).json({ success: false, message: 'Payment amount does not match booking total.' });
+    }
+
+    appointment.paymentStatus = 'Paid';
+    appointment.gatewayPaymentId = paymentId;
+    appointment.paymentDetails = {
+      ...(appointment.paymentDetails || {}),
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId
+    };
+    await appointment.save();
+
+    if (appointment.couponCode) {
+      await Offer.updateOne({ code: appointment.couponCode }, { $inc: { usedCount: 1 } });
+    }
+
+    return res.status(200).json({ success: true, data: appointment });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/appointments/webhook
+ * Raw-body HMAC verified webhook with event deduplication.
+ */
+exports.handleBookingWebhook = async (req, res, next) => {
+  try {
+    const secret = process.env.PAYMENT_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET || '';
+    if (!secret) {
+      return res.status(503).json({ success: false, message: 'Webhook secret not configured.' });
+    }
+    if (!Buffer.isBuffer(req.body)) {
+      return res.status(400).json({ success: false, message: 'Webhook requires raw byte body.' });
+    }
+
+    const signature = req.headers['x-razorpay-signature'] || req.headers['x-payment-signature'] || '';
+    const expected = crypto.createHmac('sha256', secret).update(req.body).digest('hex');
+    const expBuf = Buffer.from(expected, 'utf8');
+    const sigBuf = Buffer.from(String(signature), 'utf8');
+    if (expBuf.length !== sigBuf.length || !crypto.timingSafeEqual(expBuf, sigBuf)) {
+      return res.status(401).json({ success: false, message: 'Invalid webhook signature.' });
+    }
+
+    const payload = JSON.parse(req.body.toString('utf8'));
+    const paymentEntity = payload?.payload?.payment?.entity || payload || {};
+    const orderId = paymentEntity.order_id || payload?.orderId;
+    const paymentId = paymentEntity.id || payload?.paymentId;
+    const status = String(paymentEntity.status || payload?.status || '').toLowerCase();
+
+    if (!orderId || !paymentId) {
+      return res.status(400).json({ success: false, message: 'Missing orderId or paymentId.' });
+    }
+
+    const eventId = req.headers['x-razorpay-event-id'] || req.headers['x-webhook-event-id'] || `${orderId}:${paymentId}:${status}`;
+    try {
+      await WebhookEvent.create({ eventKey: `booking:${eventId}` });
+    } catch (dupErr) {
+      if (dupErr && dupErr.code === 11000) {
+        return res.status(200).json({ success: true, idempotent: true, deduplicated: true });
+      }
+      throw dupErr;
+    }
+
+    if (status && !['captured', 'paid', 'succeeded'].includes(status)) {
+      return res.status(200).json({ success: true, ignored: true });
+    }
+
+    const appointment = await Appointment.findOneAndUpdate(
+      { gatewayOrderId: orderId, paymentStatus: { $ne: 'Paid' } },
+      { $set: { paymentStatus: 'Paid', gatewayPaymentId: paymentId } },
+      { new: true }
+    );
+
+    return res.status(200).json({ success: true, data: appointment || null });
+  } catch (error) {
+    next(error);
   }
 };
