@@ -55,6 +55,19 @@ const userSchema = new mongoose.Schema({
     type: Date,
     select: false
   },
+  totpEnabled: {
+    type: Boolean,
+    default: false
+  },
+  totpSecretEncrypted: {
+    type: String,
+    select: false
+  },
+  lastTotpStep: {
+    type: Number,
+    default: -1,
+    select: false
+  },
   createdAt: {
     type: Date,
     default: Date.now

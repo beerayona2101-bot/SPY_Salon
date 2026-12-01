@@ -27,4 +27,16 @@ activityLogSchema.index({ timestamp: -1 });
 activityLogSchema.index({ action: 1 });
 activityLogSchema.index({ branchId: 1 });
 
+// Enforce append-only immutability on audit logs
+const blockMutation = function (next) {
+  next(new Error('Audit logs are append-only and cannot be modified or deleted.'));
+};
+
+activityLogSchema.pre('updateOne', blockMutation);
+activityLogSchema.pre('updateMany', blockMutation);
+activityLogSchema.pre('findOneAndUpdate', blockMutation);
+activityLogSchema.pre('deleteOne', blockMutation);
+activityLogSchema.pre('deleteMany', blockMutation);
+activityLogSchema.pre('findOneAndDelete', blockMutation);
+
 module.exports = mongoose.model('ActivityLog', activityLogSchema);

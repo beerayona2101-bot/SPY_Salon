@@ -7,7 +7,7 @@ const objectIdSchema = z.string().refine((val) => mongoose.Types.ObjectId.isVali
 });
 
 const validate = (schemas = {}) => {
-  return (req, res, next) => {
+  const middleware = (req, res, next) => {
     try {
       if (schemas.params) {
         req.params = schemas.params.parse(req.params);
@@ -15,7 +15,7 @@ const validate = (schemas = {}) => {
       if (schemas.query) {
         req.query = schemas.query.parse(req.query);
       }
-      if (schemas.body) {
+      if (schemas.body && !Buffer.isBuffer(req.body)) {
         req.body = schemas.body.parse(req.body);
       }
       next();
@@ -27,6 +27,8 @@ const validate = (schemas = {}) => {
       next(err);
     }
   };
+  middleware._isZodValidate = true;
+  return middleware;
 };
 
 module.exports = { z, objectIdSchema, validate };

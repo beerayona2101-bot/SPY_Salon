@@ -123,13 +123,18 @@ test('1. Enquiry templates admin routes require auth + admin/manager role', asyn
   assert.equal(adminCreate.status, 200);
   const id = adminCreate.body.data._id;
 
-  const adminUpdate = await request(app)
+  const strictReject = await request(app)
     .put(`/api/v1/enquiry-templates/admin/${id}`)
     .set('Authorization', `Bearer ${adminToken}`)
     .send({ name: 'Bridal Updated', templateId: 'tampered-id' });
+  assert.equal(strictReject.status, 400);
+
+  const adminUpdate = await request(app)
+    .put(`/api/v1/enquiry-templates/admin/${id}`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ name: 'Bridal Updated' });
   assert.equal(adminUpdate.status, 200);
   assert.equal(adminUpdate.body.data.name, 'Bridal Updated');
-  assert.notEqual(adminUpdate.body.data.templateId, 'tampered-id');
 });
 
 test('2. Notifications & device tokens are protected and user-scoped', async () => {
@@ -138,10 +143,16 @@ test('2. Notifications & device tokens are protected and user-scoped', async () 
     .send({ fcmToken: 'tok1' });
   assert.equal(unauth.status, 401);
 
-  const regRes = await request(app)
+  const strictTokenReject = await request(app)
     .post('/api/v1/notifications/device-token')
     .set('Authorization', `Bearer ${tokenA}`)
     .send({ fcmToken: 'fcm-alpha-1', userId: customerB._id.toString(), role: 'admin' });
+  assert.equal(strictTokenReject.status, 400);
+
+  const regRes = await request(app)
+    .post('/api/v1/notifications/device-token')
+    .set('Authorization', `Bearer ${tokenA}`)
+    .send({ fcmToken: 'fcm-alpha-1' });
   assert.equal(regRes.status, 200);
 
   const savedToken = await DeviceToken.findOne({ fcmToken: 'fcm-alpha-1' });
@@ -237,17 +248,27 @@ test('4. Appointment & history IDOR is blocked and cross-user cancel returns 404
     status: 'Confirmed'
   });
 
-  const bQuery = await request(app)
+  const bQueryStrict = await request(app)
     .get(`/api/v1/user/appointments?userId=${customerA._id}&email=${customerA.email}`)
     .set('Authorization', `Bearer ${tokenB}`);
-  assert.equal(bQuery.status, 200);
-  assert.equal(bQuery.body.data.length, 0);
+  assert.equal(bQueryStrict.status, 400);
 
-  const bHistory = await request(app)
+  const bClean = await request(app)
+    .get('/api/v1/user/appointments')
+    .set('Authorization', `Bearer ${tokenB}`);
+  assert.equal(bClean.status, 200);
+  assert.equal(bClean.body.data.length, 0);
+
+  const bHistoryStrict = await request(app)
     .get(`/api/v1/user/history?userId=${customerA._id}`)
     .set('Authorization', `Bearer ${tokenB}`);
-  assert.equal(bHistory.status, 200);
-  assert.equal(bHistory.body.data.length, 0);
+  assert.equal(bHistoryStrict.status, 400);
+
+  const bHistoryClean = await request(app)
+    .get('/api/v1/user/history')
+    .set('Authorization', `Bearer ${tokenB}`);
+  assert.equal(bHistoryClean.status, 200);
+  assert.equal(bHistoryClean.body.data.length, 0);
 
   const bCancel = await request(app)
     .post(`/api/v1/user/appointments/${apptA._id}/cancel`)

@@ -4,11 +4,14 @@ const employeeController = require('../controllers/employeeController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
 const { scopeToBranch } = require('../middlewares/scopeMiddleware');
 const { validateRequest } = require('../middlewares/validateRequest');
+const { validate } = require('../middlewares/zodValidate');
+const schemas = require('../middlewares/routeSchemas');
 
-// Protect all staff/employee routes and enforce branch scoping
+// Protect all staff/employee routes and enforce branch scoping + zod query validation
 router.use(protect);
 router.use(authorize('employee', 'admin', 'manager', 'receptionist'));
 router.use(scopeToBranch);
+router.use(validate({ query: schemas.branchQuery }));
 
 // Assigned Appointments
 router.get('/appointments', employeeController.getAssignedAppointments);

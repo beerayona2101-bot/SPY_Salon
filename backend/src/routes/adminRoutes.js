@@ -4,11 +4,14 @@ const adminController = require('../controllers/adminController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
 const { scopeToBranch } = require('../middlewares/scopeMiddleware');
 const { validateRequest } = require('../middlewares/validateRequest');
+const { validate } = require('../middlewares/zodValidate');
+const schemas = require('../middlewares/routeSchemas');
 
-// Protect all administrative routes and enforce central branch scoping
+// Protect all administrative routes and enforce central branch scoping + zod query validation
 router.use(protect);
 router.use(authorize('admin', 'manager', 'receptionist'));
 router.use(scopeToBranch);
+router.use(validate({ query: schemas.branchQuery }));
 
 const managerOrAdmin = authorize('admin', 'manager');
 

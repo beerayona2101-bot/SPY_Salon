@@ -6,6 +6,8 @@ const hpp = require('hpp');
 const compression = require('compression');
 const rateLimit = require('express-rate-limit');
 const { httpLogger } = require('./utils/logger');
+const { validate } = require('./middlewares/zodValidate');
+const schemas = require('./middlewares/routeSchemas');
 const ApiError = require('./utils/apiError');
 const errorHandler = require('./middlewares/errorHandler');
 
@@ -85,7 +87,7 @@ const createApp = () => {
 
   app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
-  app.get(['/health', '/api/v1/health', '/api/health'], (req, res) => {
+  app.get(['/health', '/api/v1/health', '/api/health'], validate(schemas.strictEmptyGet), (req, res) => {
     res.status(200).json({
       success: true,
       statusCode: 200,

@@ -105,7 +105,7 @@ class AuthService {
   }
 
   // Login Authentication Handler (Email Address Only or Employee Code mapped to Email)
-  async login(identifier, password, role, reqMeta = {}) {
+  async login(identifier, password, role, reqMeta = {}, totpCode = null) {
     if (!identifier || !password) {
       throw ApiError.badRequest('Please provide your email address and password');
     }
@@ -115,7 +115,7 @@ class AuthService {
     // Check if input is an Employee Code (e.g. EMP-1001)
     let searchEmail = input;
     if (input.startsWith('emp-') || input.startsWith('emp')) {
-      const empDoc = await Employee.findOne({ empCode: new RegExp(`^${input}$`, 'i') });
+      const empDoc = await Employee.findOne({ empCode: new RegExp(`^${input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
       if (empDoc && empDoc.email) {
         searchEmail = empDoc.email.toLowerCase().trim();
       }
@@ -127,7 +127,7 @@ class AuthService {
         { email: searchEmail },
         { email: input }
       ]
-    }).select('+password');
+    }).select('+password +totpSecretEncrypted +lastTotpStep');
 
     // If user account is not found in MongoDB users collection, deny access
     if (!user) {
@@ -143,6 +143,28 @@ class AuthService {
     // Check Status
     if (user.status === 'Inactive') {
       throw ApiError.badRequest('Your account is currently deactivated. Please contact support.');
+    }
+
+    // Admin & Manager TOTP 2FA enforcement
+    if (['admin', 'manager'].includes(user.role)) {
+      if (user.totpEnabled) {
+        if (!totpCode) {
+          throw ApiError.unauthorized('2FA TOTP code is required for admin/manager login.');
+        }
+        const { decryptTotpSecret, verifyTotpToken } = require('../utils/totp');
+        const plainSecret = decryptTotpSecret(user.totpSecretEncrypted);
+        const totpResult = verifyTotpToken(plainSecret, totpCode, {
+          window: 1,
+          lastStep: user.lastTotpStep ?? -1
+        });
+        if (!totpResult.valid) {
+          throw ApiError.unauthorized('Invalid or replayed 2FA TOTP code.');
+        }
+        user.lastTotpStep = totpResult.step;
+        await user.save();
+      } else if (process.env.REQUIRE_ADMIN_2FA === 'true') {
+        throw ApiError.forbidden('2FA enrollment is required for admin and manager accounts.');
+      }
     }
 
     const accessToken = this.generateAccessToken(user);
