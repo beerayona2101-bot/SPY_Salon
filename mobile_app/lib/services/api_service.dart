@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:dio/dio.dart' as dio_pkg;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import '../models/attendance_model.dart';
+import 'dio_client.dart';
 import 'fcm_service.dart';
+import 'secure_storage_service.dart';
 
 class ApiService {
   /// Probes current base URL directly first; falls back to candidate URLs in parallel if primary fails
@@ -199,8 +202,7 @@ class ApiService {
   }
 
   static Future<Map<String, String>> _getAuthHeaders() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('jwt_token') ?? prefs.getString('auth_token') ?? prefs.getString('token');
+    final token = await SecureStorageService.getAccessToken();
     final headers = {'Content-Type': 'application/json'};
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
@@ -208,8 +210,7 @@ class ApiService {
     return headers;
   }
 
-  /// Executes HTTP request with automatic retries for network/socket errors,
-  /// timeout handling, non-sensitive debug logging, and token refresh exchange for 401 status.
+  /// Executes HTTP request via central DioClient with automatic 401 refresh & retry.
   static Future<http.Response?> _requestWithRetry(
     String method,
     String url, {
@@ -223,37 +224,24 @@ class ApiService {
 
     while (attempts <= maxRetries) {
       attempts++;
-      final currentHeaders = headers ?? await _getAuthHeaders();
       try {
-        final uri = Uri.parse(url);
-        debugPrint('[ApiService] $method ${uri.path} (Attempt $attempts/${maxRetries + 1})');
-        final Future<http.Response> reqFuture;
+        final dioRes = await DioClient.instance.request<dynamic>(
+          url,
+          data: body,
+          options: dio_pkg.Options(
+            method: method.toUpperCase(),
+            headers: headers,
+            sendTimeout: timeout,
+            receiveTimeout: timeout,
+            responseType: dio_pkg.ResponseType.plain,
+            validateStatus: (_) => true,
+          ),
+        );
 
-        switch (method.toUpperCase()) {
-          case 'GET':
-            reqFuture = http.get(uri, headers: currentHeaders);
-            break;
-          case 'POST':
-            reqFuture = http.post(uri, headers: currentHeaders, body: body);
-            break;
-          case 'PUT':
-            reqFuture = http.put(uri, headers: currentHeaders, body: body);
-            break;
-          case 'PATCH':
-            reqFuture = http.patch(uri, headers: currentHeaders, body: body);
-            break;
-          case 'DELETE':
-            reqFuture = http.delete(uri, headers: currentHeaders, body: body);
-            break;
-          default:
-            reqFuture = http.get(uri, headers: currentHeaders);
-        }
-
-        response = await reqFuture.timeout(timeout);
-        debugPrint('[ApiService] $method ${uri.path} -> Status ${response.statusCode}');
+        final bodyStr = dioRes.data?.toString() ?? '';
+        response = http.Response(bodyStr, dioRes.statusCode ?? 500);
 
         if (response.statusCode == 401 && attempts == 1) {
-          debugPrint('[ApiService] 401 Unauthorized encountered. Attempting refresh token exchange...');
           final refreshed = await tryRefreshToken();
           if (refreshed) {
             headers = await _getAuthHeaders();
@@ -271,7 +259,6 @@ class ApiService {
 
         return response;
       } catch (e) {
-        debugPrint('[ApiService] $method $url failed on attempt $attempts (${e.runtimeType})');
         if (attempts == 1) {
           try {
             final probe = await checkHealth();
@@ -290,46 +277,43 @@ class ApiService {
     return response;
   }
 
-  /// Refreshes JWT access token using stored refresh_token
+  /// Refreshes JWT access token using stored refresh_token in SecureStorageService
   static Future<bool> tryRefreshToken() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final storedRefreshToken = prefs.getString('refresh_token');
+      final storedRefreshToken = await SecureStorageService.getRefreshToken();
       if (storedRefreshToken == null || storedRefreshToken.isEmpty) {
-        debugPrint('[ApiService] Token refresh skipped: No stored refresh token.');
         return false;
       }
 
-      debugPrint('[ApiService] Exchanging refresh token at POST /api/v1/auth/refresh');
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({'refreshToken': storedRefreshToken}),
+      final response = await DioClient.instance.post<dynamic>(
+        '${ApiConfig.baseUrl}/api/v1/auth/refresh',
+        data: {'refreshToken': storedRefreshToken},
+        options: dio_pkg.Options(
+          responseType: dio_pkg.ResponseType.plain,
+          validateStatus: (_) => true,
+        ),
       ).timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        final data = json.decode(response.body);
+        final data = json.decode(response.data?.toString() ?? '{}');
         final payload = data['data'] ?? data;
         final newToken = payload['token'];
         final newRefreshToken = payload['refreshToken'] ?? storedRefreshToken;
         final user = payload['user'];
 
         if (newToken != null && newToken.toString().isNotEmpty) {
-          await prefs.setString('jwt_token', newToken);
-          await prefs.setString('auth_token', newToken);
-          if (newRefreshToken != null) {
-            await prefs.setString('refresh_token', newRefreshToken.toString());
-          }
+          await SecureStorageService.saveTokens(
+            accessToken: newToken.toString(),
+            refreshToken: newRefreshToken?.toString(),
+          );
           if (user != null) {
+            final prefs = await SharedPreferences.getInstance();
             await prefs.setString('user_data', json.encode(user));
           }
-          debugPrint('[ApiService] Token refresh successful!');
           return true;
         }
       }
-    } catch (e) {
-      debugPrint('[ApiService] Token refresh error: $e');
-    }
+    } catch (_) {}
     return false;
   }
 
@@ -533,14 +517,10 @@ class ApiService {
     return {'success': false};
   }
 
-  /// Save session data to SharedPreferences
+  /// Save session tokens to FlutterSecureStorage and non-secret profile to SharedPreferences
   static Future<void> saveSession(String token, Map<String, dynamic> user, {String? refreshToken}) async {
+    await SecureStorageService.saveTokens(accessToken: token, refreshToken: refreshToken);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('jwt_token', token);
-    await prefs.setString('auth_token', token);
-    if (refreshToken != null && refreshToken.isNotEmpty) {
-      await prefs.setString('refresh_token', refreshToken);
-    }
     await prefs.setString('user_data', json.encode(user));
     await FcmService.syncTokenWithBackend();
   }
@@ -615,11 +595,10 @@ class ApiService {
     return true;
   }
 
-  /// Get stored session token
+  /// Get stored session token from encrypted storage
   static Future<String?> getStoredToken() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString('auth_token') ?? prefs.getString('jwt_token');
+      return await SecureStorageService.getAccessToken();
     } catch (e) {
       debugPrint('[ApiService] Error reading stored token: $e');
     }
@@ -629,11 +608,8 @@ class ApiService {
   /// Clear session on Logout
   static Future<void> clearSession() async {
     await FcmService.unregisterTokenOnLogout();
+    await SecureStorageService.clearTokens();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('jwt_token');
-    await prefs.remove('auth_token');
-    await prefs.remove('token');
-    await prefs.remove('refresh_token');
     await prefs.remove('user_data');
   }
 
