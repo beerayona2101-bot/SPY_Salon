@@ -1129,17 +1129,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                                   ),
                                 );
                               }
-                              } else {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    backgroundColor: themeColors.cardSurface,
-                                    content: Text(
-                                      res['message'] ?? 'Could not complete membership request.',
-                                      style: TextStyle(color: themeColors.error),
-                                    ),
-                                  ),
-                                );
-                              }
                             },
                       child: isSubmitting
                           ? const SizedBox(

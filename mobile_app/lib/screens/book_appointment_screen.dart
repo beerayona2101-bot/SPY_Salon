@@ -543,13 +543,13 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                                                         final ph = _phoneCtrl.text.trim();
                                                         if (ph.isEmpty) return;
                                                         setState(() => _isSendingOtp = true);
-                                                        final otpRes = await ApiService.sendOtp(ph);
+                                                        final otpRes = await ApiService.sendOTP(ph);
                                                         if (!mounted) return;
                                                         setState(() {
                                                           _isSendingOtp = false;
                                                           if (otpRes['success'] == true) _otpSent = true;
                                                         });
-                                                        ScaffoldMessenger.of(context).showSnackBar(
+                                                        ScaffoldMessenger.of(this.context).showSnackBar(
                                                           SnackBar(
                                                             content: Text(otpRes['message']?.toString() ?? 'OTP sent.'),
                                                           ),
@@ -591,7 +591,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                                       contentPadding: EdgeInsets.zero,
                                       title: Text('Pay Online (Razorpay)', style: TextStyle(color: themeColors.textPrimary, fontSize: 13)),
                                       value: _payOnline,
-                                      activeColor: primaryGold,
+                                      activeThumbColor: primaryGold,
                                       onChanged: (val) => setState(() => _payOnline = val),
                                     ),
                                   ],
