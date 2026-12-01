@@ -11,6 +11,31 @@ const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 const { broadcastEvent } = require('../utils/socket');
 
+const buildUserIdentityConditions = (user) => {
+  const userConditions = [];
+  if (user?._id) {
+    userConditions.push({ customerId: user._id.toString() });
+  }
+  if (user?.email) {
+    const cleanEmail = String(user.email).toLowerCase().trim();
+    if (cleanEmail.length > 0) {
+      userConditions.push({ customerEmail: new RegExp(`^${cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+    }
+  }
+  if (user?.phone) {
+    const cleanPhone = String(user.phone).trim();
+    if (cleanPhone.length > 0) {
+      const digits = cleanPhone.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        userConditions.push({ customerPhone: new RegExp(digits.slice(-10) + '$', 'i') });
+      } else {
+        userConditions.push({ customerPhone: new RegExp(`^${cleanPhone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+      }
+    }
+  }
+  return userConditions;
+};
+
 exports.getUserHistory = async (req, res, next) => {
   try {
     if (!req.user) {
@@ -20,45 +45,7 @@ exports.getUserHistory = async (req, res, next) => {
       throw ApiError.forbidden(`Role '${req.user.role}' is not authorized to access customer history.`);
     }
 
-    const userConditions = [];
-
-    const userIds = [
-      req.user?._id ? req.user._id.toString() : null,
-      req.query?.userId,
-      req.query?.id
-    ].filter(Boolean);
-    for (const uid of userIds) {
-      if (String(uid).trim()) userConditions.push({ customerId: String(uid).trim() });
-    }
-
-    const emails = [req.user?.email, req.query?.email].filter(Boolean);
-    for (const em of emails) {
-      const cleanEmail = String(em).toLowerCase().trim();
-      if (cleanEmail.length > 0) {
-        userConditions.push({ customerEmail: new RegExp(`^${cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
-      }
-    }
-
-    const phones = [req.user?.phone, req.query?.phone].filter(Boolean);
-    for (const ph of phones) {
-      const cleanPhone = String(ph).trim();
-      if (cleanPhone.length > 0) {
-        const digits = cleanPhone.replace(/\D/g, '');
-        if (digits.length >= 7) {
-          userConditions.push({ customerPhone: new RegExp(digits.slice(-10), 'i') });
-        } else {
-          userConditions.push({ customerPhone: new RegExp(cleanPhone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
-        }
-      }
-    }
-
-    const names = [req.user?.name, req.query?.name].filter(Boolean);
-    for (const nm of names) {
-      const cleanName = String(nm).trim();
-      if (cleanName.length > 0) {
-        userConditions.push({ customerName: new RegExp(cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
-      }
-    }
+    const userConditions = buildUserIdentityConditions(req.user);
 
     if (userConditions.length === 0) {
       return ApiResponse.success(res, [], 'Customer history retrieved');
@@ -76,45 +63,11 @@ exports.getUserHistory = async (req, res, next) => {
 
 exports.getUserAppointments = async (req, res, next) => {
   try {
-    const userConditions = [];
-
-    const userIds = [
-      req.user?._id ? req.user._id.toString() : null,
-      req.query?.userId,
-      req.query?.id
-    ].filter(Boolean);
-    for (const uid of userIds) {
-      if (String(uid).trim()) userConditions.push({ customerId: String(uid).trim() });
+    if (!req.user) {
+      throw ApiError.unauthorized('Authentication required to access appointments.');
     }
 
-    const emails = [req.user?.email, req.query?.email].filter(Boolean);
-    for (const em of emails) {
-      const cleanEmail = String(em).toLowerCase().trim();
-      if (cleanEmail.length > 0) {
-        userConditions.push({ customerEmail: new RegExp(`^${cleanEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
-      }
-    }
-
-    const phones = [req.user?.phone, req.query?.phone].filter(Boolean);
-    for (const ph of phones) {
-      const cleanPhone = String(ph).trim();
-      if (cleanPhone.length > 0) {
-        const digits = cleanPhone.replace(/\D/g, '');
-        if (digits.length >= 7) {
-          userConditions.push({ customerPhone: new RegExp(digits.slice(-10), 'i') });
-        } else {
-          userConditions.push({ customerPhone: new RegExp(cleanPhone.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
-        }
-      }
-    }
-
-    const names = [req.user?.name, req.query?.name].filter(Boolean);
-    for (const nm of names) {
-      const cleanName = String(nm).trim();
-      if (cleanName.length > 0) {
-        userConditions.push({ customerName: new RegExp(cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
-      }
-    }
+    const userConditions = buildUserIdentityConditions(req.user);
 
     if (userConditions.length === 0) {
       return ApiResponse.success(res, [], 'User appointments retrieved');
@@ -130,6 +83,32 @@ exports.getUserAppointments = async (req, res, next) => {
     return ApiResponse.success(res, sanitized, 'User appointments retrieved');
   } catch (error) {
     next(error);
+  }
+};
+
+const parseAppointmentStartMs = (dateStr, timeStr) => {
+  if (!dateStr) return null;
+  const cleanDate = String(dateStr).trim();
+  const cleanTime = String(timeStr || '09:00 AM').trim().toUpperCase();
+  const match = cleanTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const meridiem = match[3];
+  if (meridiem === 'PM' && hours !== 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  const iso = `${cleanDate}T${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:00+05:30`;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+const assertCustomerChangeWindow = (appointment, user) => {
+  if (!user || user.role === 'admin') return;
+  const cutoffHours = Number(process.env.BOOKING_CHANGE_CUTOFF_HOURS ?? 2);
+  if (!(cutoffHours > 0)) return;
+  const startMs = parseAppointmentStartMs(appointment.appointmentDate, appointment.appointmentTime);
+  if (startMs !== null && (startMs - Date.now()) < cutoffHours * 3600 * 1000) {
+    throw ApiError.badRequest(`Bookings can only be cancelled or rescheduled at least ${cutoffHours} hours before the scheduled start time.`);
   }
 };
 
@@ -154,8 +133,10 @@ exports.requestReschedule = async (req, res, next) => {
                     (userPhone.length >= 7 && appCustPhone.length >= 7 && (userPhone.endsWith(appCustPhone.slice(-10)) || appCustPhone.endsWith(userPhone.slice(-10))));
 
     if (!isOwner && req.user.role !== 'admin') {
-      throw ApiError.forbidden('You are not authorized to reschedule this appointment.');
+      throw ApiError.notFound('Appointment not found');
     }
+
+    assertCustomerChangeWindow(appointment, req.user);
 
     // Eligibility check
     const currentStatus = appointment.status || 'Pending';
@@ -254,8 +235,10 @@ exports.cancelAppointment = async (req, res, next) => {
                     (userPhone.length >= 7 && appCustPhone.length >= 7 && (userPhone.endsWith(appCustPhone.slice(-10)) || appCustPhone.endsWith(userPhone.slice(-10))));
 
     if (!isOwner && req.user.role !== 'admin') {
-      throw ApiError.forbidden('You are not authorized to cancel this appointment.');
+      throw ApiError.notFound('Appointment not found');
     }
+
+    assertCustomerChangeWindow(appointment, req.user);
 
     const currentStatus = appointment.status || 'Pending';
     if (['Completed', 'Cancelled', 'No Show'].includes(currentStatus)) {

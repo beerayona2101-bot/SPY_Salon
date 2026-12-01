@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/razorpay_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/theme_controller.dart';
 import 'settings_screen.dart'; // For GoldAmbientBackgroundPainter
@@ -33,6 +34,10 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
   late TextEditingController _phoneCtrl;
   late TextEditingController _notesCtrl;
   late TextEditingController _dateCtrl;
+  final TextEditingController _otpCtrl = TextEditingController();
+  bool _otpSent = false;
+  bool _isSendingOtp = false;
+  bool _payOnline = false;
 
   List<dynamic> _fetchedServices = [];
   List<dynamic> _fetchedSpecialists = [];
@@ -98,6 +103,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
     _phoneCtrl.dispose();
     _notesCtrl.dispose();
     _dateCtrl.dispose();
+    _otpCtrl.dispose();
     super.dispose();
   }
 
@@ -235,7 +241,114 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
       return;
     }
 
+    final isGuest = widget.user == null;
+    if (isGuest && _otpCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: themeColors.warning,
+          content: const Text('Please tap Send OTP and enter the 6-digit OTP sent to your phone.'),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
+
+    if (_payOnline) {
+      final orderRes = await ApiService.createBookingOrder(
+        customerName: name,
+        customerPhone: phone,
+        customerEmail: widget.user?['email'],
+        branch: _selectedBranch,
+        service: _selectedService,
+        appointmentDate: dateStr,
+        appointmentTime: _selectedTime,
+      );
+
+      if (!mounted) return;
+      if (orderRes['success'] != true || orderRes['data'] == null) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: themeColors.error,
+            content: Text(orderRes['message']?.toString() ?? 'Could not create payment order.'),
+          ),
+        );
+        return;
+      }
+
+      final orderData = orderRes['data'] as Map<String, dynamic>;
+      final bookingId = (orderData['bookingId'] ?? '').toString();
+      final orderId = (orderData['orderId'] ?? '').toString();
+      final amount = (orderData['amount'] as num?) ?? 0;
+      final keyId = (orderData['keyId'] ?? const String.fromEnvironment('RAZORPAY_KEY_ID')).toString();
+
+      if (keyId.isEmpty) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: themeColors.warning,
+            content: Text('Booking $bookingId created (Pending). Payment gateway key not configured.'),
+          ),
+        );
+        return;
+      }
+
+      final payRes = await RazorpayService.openCheckout(
+        keyId: keyId,
+        orderId: orderId,
+        amountInPaise: (amount * 100).round(),
+        name: 'SPY Salon',
+        description: _selectedService,
+        contact: phone,
+        email: widget.user?['email']?.toString(),
+      );
+
+      if (!mounted) return;
+      if (payRes['success'] != true) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: themeColors.warning,
+            content: Text(payRes['message']?.toString() ?? 'Payment cancelled or failed. Booking remains Pending.'),
+          ),
+        );
+        return;
+      }
+
+      final verifyRes = await ApiService.verifyBookingPayment(
+        bookingId: bookingId,
+        orderId: (payRes['orderId'] ?? orderId).toString(),
+        paymentId: (payRes['paymentId'] ?? '').toString(),
+        signature: (payRes['signature'] ?? '').toString(),
+        customerPhone: phone,
+        amount: amount,
+      );
+
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      if (verifyRes['success'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: themeColors.success,
+            content: Text('Payment verified & appointment #$bookingId confirmed!'),
+          ),
+        );
+        if (widget.isEmbedded) {
+          widget.onBookingSuccess?.call();
+        } else {
+          Navigator.of(context).pop(true);
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: themeColors.error,
+            content: Text(verifyRes['message']?.toString() ?? 'Payment verification failed. Booking remains Pending.'),
+          ),
+        );
+      }
+      return;
+    }
 
     final res = await ApiService.bookAppointment(
       customerName: name,
@@ -248,6 +361,7 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
       appointmentDate: dateStr,
       appointmentTime: _selectedTime,
       notes: _notesCtrl.text.trim(),
+      phoneOtp: isGuest ? _otpCtrl.text.trim() : null,
     );
 
     if (!mounted) return;
@@ -421,6 +535,29 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                                         labelText: 'Phone Number *',
                                         labelStyle: TextStyle(color: themeColors.textMuted),
                                         prefixIcon: Icon(Icons.phone_outlined, color: primaryGold),
+                                        suffixIcon: widget.user == null
+                                            ? TextButton(
+                                                onPressed: _isSendingOtp
+                                                    ? null
+                                                    : () async {
+                                                        final ph = _phoneCtrl.text.trim();
+                                                        if (ph.isEmpty) return;
+                                                        setState(() => _isSendingOtp = true);
+                                                        final otpRes = await ApiService.sendOTP(ph);
+                                                        if (!mounted) return;
+                                                        setState(() {
+                                                          _isSendingOtp = false;
+                                                          if (otpRes['success'] == true) _otpSent = true;
+                                                        });
+                                                        ScaffoldMessenger.of(this.context).showSnackBar(
+                                                          SnackBar(
+                                                            content: Text(otpRes['message']?.toString() ?? 'OTP sent.'),
+                                                          ),
+                                                        );
+                                                      },
+                                                child: Text(_isSendingOtp ? 'Sending...' : (_otpSent ? 'Resend' : 'Send OTP')),
+                                              )
+                                            : null,
                                         enabledBorder: UnderlineInputBorder(
                                           borderSide: BorderSide(color: cardBorderColor),
                                         ),
@@ -428,6 +565,34 @@ class _BookAppointmentScreenState extends State<BookAppointmentScreen> {
                                           borderSide: BorderSide(color: primaryGold),
                                         ),
                                       ),
+                                    ),
+                                    if (widget.user == null) ...[
+                                      const SizedBox(height: 12),
+                                      TextField(
+                                        controller: _otpCtrl,
+                                        keyboardType: TextInputType.number,
+                                        style: TextStyle(color: themeColors.textPrimary),
+                                        decoration: InputDecoration(
+                                          labelText: 'Phone OTP *',
+                                          hintText: 'Enter 6-digit OTP',
+                                          labelStyle: TextStyle(color: themeColors.textMuted),
+                                          prefixIcon: Icon(Icons.verified_user_outlined, color: primaryGold),
+                                          enabledBorder: UnderlineInputBorder(
+                                            borderSide: BorderSide(color: cardBorderColor),
+                                          ),
+                                          focusedBorder: UnderlineInputBorder(
+                                            borderSide: BorderSide(color: primaryGold),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                    const SizedBox(height: 8),
+                                    SwitchListTile.adaptive(
+                                      contentPadding: EdgeInsets.zero,
+                                      title: Text('Pay Online (Razorpay)', style: TextStyle(color: themeColors.textPrimary, fontSize: 13)),
+                                      value: _payOnline,
+                                      activeThumbColor: primaryGold,
+                                      onChanged: (val) => setState(() => _payOnline = val),
                                     ),
                                   ],
                                 ),

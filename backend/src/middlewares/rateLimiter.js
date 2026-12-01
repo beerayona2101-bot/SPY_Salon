@@ -43,4 +43,30 @@ const rateLimiter = (options = {}) => {
   };
 };
 
+const createKeyedRateLimiter = (options = {}) => {
+  const windowMs = options.windowMs || 15 * 60 * 1000;
+  const max = options.max || 10;
+  const message = options.message || 'Too many requests, please try again later.';
+  const keyGenerator = options.keyGenerator || ((req) => req.ip || req.socket?.remoteAddress || 'unknown');
+  const store = new Map();
+
+  return (req, res, next) => {
+    const key = String(keyGenerator(req) || '');
+    if (!key) return next();
+
+    const now = Date.now();
+    const timestamps = (store.get(key) || []).filter(t => now - t < windowMs);
+    if (timestamps.length >= max) {
+      return res.status(429).json({
+        success: false,
+        message
+      });
+    }
+    timestamps.push(now);
+    store.set(key, timestamps);
+    next();
+  };
+};
+
+rateLimiter.createKeyedRateLimiter = createKeyedRateLimiter;
 module.exports = rateLimiter;

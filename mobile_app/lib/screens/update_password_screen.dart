@@ -10,23 +10,37 @@ class UpdatePasswordScreen extends StatefulWidget {
 }
 
 class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
+  final _currentPassCtrl = TextEditingController();
   final _newPassCtrl = TextEditingController();
   final _confirmPassCtrl = TextEditingController();
 
+  bool _obscureCurrent = true;
   bool _obscureNew = true;
   bool _obscureConfirm = true;
   bool _isSubmitting = false;
 
   @override
   void dispose() {
+    _currentPassCtrl.dispose();
     _newPassCtrl.dispose();
     _confirmPassCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _handleUpdatePassword(AppColors colors) async {
+    final currentPass = _currentPassCtrl.text;
     final newPass = _newPassCtrl.text;
     final confirmPass = _confirmPassCtrl.text;
+
+    if (currentPass.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: colors.error,
+          content: const Text('Current password is required.'),
+        ),
+      );
+      return;
+    }
 
     if (newPass.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -38,11 +52,11 @@ class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
       return;
     }
 
-    if (newPass.length < 6) {
+    if (newPass.length < 8) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: colors.error,
-          content: const Text('New password must be at least 6 characters.'),
+          content: const Text('New password must be at least 8 characters.'),
         ),
       );
       return;
@@ -73,7 +87,7 @@ class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
     });
 
     try {
-      final res = await ApiService.changeCustomerPassword(newPass);
+      final res = await ApiService.changeCustomerPassword(currentPass, newPass);
       if (mounted) {
         setState(() {
           _isSubmitting = false;
@@ -88,6 +102,7 @@ class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
         );
 
         if (isSuccess) {
+          _currentPassCtrl.clear();
           _newPassCtrl.clear();
           _confirmPassCtrl.clear();
         }
@@ -195,12 +210,28 @@ class _UpdatePasswordScreenState extends State<UpdatePasswordScreen> {
                   ),
                   const SizedBox(height: 24),
 
+                  // Current Password
+                  _buildPasswordField(
+                    context: context,
+                    controller: _currentPassCtrl,
+                    label: 'Current Password *',
+                    hint: 'Enter current password',
+                    icon: Icons.lock_outline,
+                    obscureText: _obscureCurrent,
+                    onToggleVisibility: () {
+                      setState(() {
+                        _obscureCurrent = !_obscureCurrent;
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 14),
+
                   // New Password
                   _buildPasswordField(
                     context: context,
                     controller: _newPassCtrl,
                     label: 'New Password *',
-                    hint: 'Min. 6 characters',
+                    hint: 'Min. 8 characters',
                     icon: Icons.lock_reset,
                     obscureText: _obscureNew,
                     onToggleVisibility: () {

@@ -2,11 +2,16 @@ const express = require('express');
 const router = express.Router();
 const employeeController = require('../controllers/employeeController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
+const { scopeToBranch } = require('../middlewares/scopeMiddleware');
 const { validateRequest } = require('../middlewares/validateRequest');
+const { validate } = require('../middlewares/zodValidate');
+const schemas = require('../middlewares/routeSchemas');
 
-// Protect all staff/employee routes
+// Protect all staff/employee routes and enforce branch scoping + zod query validation
 router.use(protect);
 router.use(authorize('employee', 'admin', 'manager', 'receptionist'));
+router.use(scopeToBranch);
+router.use(validate({ query: schemas.branchQuery }));
 
 // Assigned Appointments
 router.get('/appointments', employeeController.getAssignedAppointments);
@@ -16,9 +21,9 @@ router.put('/appointments/:id/status', employeeController.updateAppointmentStatu
 router.put('/appointments/:id/reschedule-respond', employeeController.respondReschedule);
 router.put('/appointments/:id/reschedule', employeeController.rescheduleAppointment);
 
-// Staff Manual Customer Entry
-router.get('/customers', employeeController.getCustomersForStaff);
-router.post('/customers', validateRequest({ required: ['name', 'phone'] }), employeeController.createCustomerByStaff);
+// Staff Manual Customer Entry (Receptionist/Manager/Admin only — stylists/employees cannot list customers)
+router.get('/customers', authorize('admin', 'manager', 'receptionist'), employeeController.getCustomersForStaff);
+router.post('/customers', authorize('admin', 'manager', 'receptionist'), validateRequest({ required: ['name', 'phone'] }), employeeController.createCustomerByStaff);
 
 // Attendance Clock-in, Break, Clock-out & Logs
 router.post('/clock-in', employeeController.clockInAttendance);

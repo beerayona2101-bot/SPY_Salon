@@ -6,6 +6,20 @@ const membershipTransactionSchema = new mongoose.Schema({
     required: true,
     unique: true
   },
+  orderId: {
+    type: String,
+    index: true,
+    sparse: true
+  },
+  gatewayPaymentId: {
+    type: String,
+    unique: true,
+    sparse: true
+  },
+  expiresAt: {
+    type: Date,
+    default: null
+  },
   membershipId: {
     type: String,
     required: true
@@ -26,6 +40,14 @@ const membershipTransactionSchema = new mongoose.Schema({
   amount: {
     type: Number,
     required: true
+  },
+  discountAmount: {
+    type: Number,
+    default: 0
+  },
+  couponCode: {
+    type: String,
+    default: null
   },
   billingCycle: {
     type: String,

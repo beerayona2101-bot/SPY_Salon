@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import '../services/api_service.dart';
+import '../services/razorpay_service.dart';
 import '../services/realtime_service.dart';
 import '../theme/app_colors.dart';
 import '../widgets/spy_salon_bottom_navigation.dart';
@@ -1027,15 +1028,72 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                                 return;
                               }
                               setModalState(() => isSubmitting = true);
-                              final res = await ApiService.upgradeCustomerMembership(
+                              final orderRes = await ApiService.createMembershipOrder(
                                 planName,
                                 billingCycle: selectedCycle,
+                              );
+                              if (orderRes['success'] != true || orderRes['data'] == null) {
+                                if (modalCtx.mounted) Navigator.pop(modalCtx);
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: themeColors.error,
+                                    content: Text(orderRes['message']?.toString() ?? 'Unable to create membership order.'),
+                                  ),
+                                );
+                                return;
+                              }
+
+                              final orderData = orderRes['data'] as Map<String, dynamic>;
+                              final orderId = (orderData['orderId'] ?? '').toString();
+                              final amountInr = (orderData['amount'] as num?) ?? 0;
+                              final keyId = (orderData['keyId'] ?? const String.fromEnvironment('RAZORPAY_KEY_ID')).toString();
+
+                              if (keyId.isEmpty) {
+                                if (modalCtx.mounted) Navigator.pop(modalCtx);
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: themeColors.warning,
+                                    content: Text('Order $orderId created (Pending). Payment gateway key not configured.'),
+                                  ),
+                                );
+                                return;
+                              }
+
+                              final payRes = await RazorpayService.openCheckout(
+                                keyId: keyId,
+                                orderId: orderId,
+                                amountInPaise: (amountInr * 100).round(),
+                                name: 'SPY Salon',
+                                description: '$planName ($selectedCycle)',
+                                contact: _user?['phone']?.toString(),
+                                email: _user?['email']?.toString(),
+                              );
+
+                              if (payRes['success'] != true) {
+                                if (modalCtx.mounted) Navigator.pop(modalCtx);
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    backgroundColor: themeColors.warning,
+                                    content: Text(payRes['message']?.toString() ?? 'Payment cancelled or failed. Your order remains Pending.'),
+                                  ),
+                                );
+                                return;
+                              }
+
+                              final verifyRes = await ApiService.upgradeCustomerMembership(
+                                orderId: (payRes['orderId'] ?? orderId).toString(),
+                                paymentId: (payRes['paymentId'] ?? '').toString(),
+                                signature: (payRes['signature'] ?? '').toString(),
+                                paymentMethod: 'Razorpay',
                               );
                               if (modalCtx.mounted) {
                                 Navigator.pop(modalCtx);
                               }
                               if (!mounted) return;
-                              if (res['success'] == true) {
+                              if (verifyRes['success'] == true) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     backgroundColor: themeColors.cardSurface,
@@ -1066,11 +1124,8 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                               } else {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    backgroundColor: themeColors.cardSurface,
-                                    content: Text(
-                                      res['message'] ?? 'Could not complete membership request.',
-                                      style: TextStyle(color: themeColors.error),
-                                    ),
+                                    backgroundColor: themeColors.error,
+                                    content: Text(verifyRes['message']?.toString() ?? 'Payment verification failed. Order remains Pending.'),
                                   ),
                                 );
                               }

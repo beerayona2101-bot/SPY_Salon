@@ -49,38 +49,65 @@ exports.getPlanDetails = async (req, res) => {
   }
 };
 
-// POST /api/v1/membership/purchase
-exports.purchase = async (req, res) => {
+// POST /api/v1/membership/create-order
+exports.createOrder = async (req, res) => {
   try {
-    const { customerName, customerEmail, customerPhone, planCode, billingCycle, paymentMethod } = req.body;
-
-    if (!customerName || !customerEmail || !customerPhone || !planCode) {
+    const { planCode, billingCycle, paymentMethod, couponCode } = req.body;
+    if (!planCode) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide full name, email, mobile phone, and selected plan tier.'
+        message: 'Please select a membership plan.'
       });
     }
 
-    const userId = req.user?._id || null;
-
-    const result = await membershipService.purchaseMembership({
-      userId,
-      customerName,
-      customerEmail,
-      customerPhone,
+    const order = await membershipService.createMembershipOrder({
+      user: req.user,
       planCode,
       billingCycle: billingCycle || 'monthly',
+      paymentMethod: paymentMethod || 'UPI / Online Gateway',
+      couponCode: couponCode || null
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Membership payment order created.',
+      data: order
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Failed to create membership order.'
+    });
+  }
+};
+
+// POST /api/v1/membership/purchase
+exports.purchase = async (req, res) => {
+  try {
+    const { orderId, paymentId, signature, paymentMethod } = req.body;
+
+    if (!orderId || !paymentId || !signature) {
+      return res.status(400).json({
+        success: false,
+        message: 'Verified payment details (orderId, paymentId, signature) are required.'
+      });
+    }
+
+    const result = await membershipService.purchaseMembership({
+      user: req.user,
+      orderId,
+      paymentId,
+      signature,
       paymentMethod: paymentMethod || 'UPI / Online Card',
       app: req.app
     });
 
-    return res.status(201).json({
+    return res.status(200).json({
       success: true,
       message: `🎉 Membership activated successfully! Welcome to SPY Salon ${result.membership.planName}!`,
       data: result
     });
   } catch (error) {
-    console.error('[MembershipController] Purchase error:', error);
     return res.status(error.statusCode || 500).json({
       success: false,
       message: error.message || 'Failed to process membership purchase.'
@@ -88,25 +115,48 @@ exports.purchase = async (req, res) => {
   }
 };
 
+// POST /api/v1/membership/webhook
+exports.handlePaymentWebhook = async (req, res) => {
+  try {
+    const signature = req.headers['x-razorpay-signature'] || req.headers['x-payment-signature'] || '';
+    const eventId = req.headers['x-razorpay-event-id'] || req.headers['x-webhook-event-id'] || null;
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
+    const result = await membershipService.processMembershipWebhook({
+      rawBody,
+      signature,
+      eventId,
+      app: req.app
+    });
+
+    return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || 'Webhook processing failed.'
+    });
+  }
+};
+
 // GET /api/v1/membership/my-membership
 exports.getMyMembership = async (req, res) => {
   try {
-    const email = req.query.email || req.user?.email;
-    const phone = req.query.phone || req.user?.phone;
+    const userId = req.user?._id;
+    const email = req.user?.email;
+    const phone = req.user?.phone;
 
-    if (!email && !phone) {
+    const conditions = [];
+    if (userId) conditions.push({ userId });
+    if (email) conditions.push({ customerEmail: String(email).toLowerCase() });
+    if (phone) conditions.push({ customerPhone: String(phone) });
+
+    if (conditions.length === 0) {
       return res.status(200).json({
         success: true,
         data: null
       });
     }
 
-    const membership = await membershipService.getCustomerMembership({
-      $or: [
-        ...(email ? [{ customerEmail: String(email).toLowerCase() }] : []),
-        ...(phone ? [{ customerPhone: String(phone) }] : [])
-      ]
-    });
+    const membership = await membershipService.getCustomerMembership({ $or: conditions });
 
     return res.status(200).json({
       success: true,
@@ -115,8 +165,7 @@ exports.getMyMembership = async (req, res) => {
   } catch (error) {
     return res.status(500).json({
       success: false,
-      message: 'Failed to fetch customer membership.',
-      error: error.message
+      message: 'Failed to fetch customer membership.'
     });
   }
 };
@@ -129,16 +178,22 @@ exports.cancelMembership = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Membership ID required.' });
     }
 
-    await CustomerMembership.findOneAndUpdate({ membershipId }, { status: 'Cancelled', autoRenewal: false });
-
-    // Also update User profile if linked
-    const membershipRecord = await CustomerMembership.findOne({ membershipId });
-    if (membershipRecord) {
-      await User.findOneAndUpdate(
-        { email: membershipRecord.customerEmail },
-        { 'membership.status': 'Cancelled' }
-      );
+    const ownerConditions = [{ userId: req.user._id }];
+    if (req.user.email) {
+      ownerConditions.push({ customerEmail: String(req.user.email).toLowerCase() });
     }
+
+    const membershipRecord = await CustomerMembership.findOneAndUpdate(
+      { membershipId, $or: ownerConditions },
+      { status: 'Cancelled', autoRenewal: false },
+      { new: true }
+    );
+
+    if (!membershipRecord) {
+      return res.status(404).json({ success: false, message: 'Membership not found.' });
+    }
+
+    await User.findByIdAndUpdate(req.user._id, { 'membership.status': 'Cancelled' });
 
     return res.status(200).json({
       success: true,

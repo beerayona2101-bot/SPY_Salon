@@ -13,10 +13,10 @@ const getReqMeta = (req) => ({
 
 exports.loginUser = async (req, res, next) => {
   try {
-    const { email, phone, identifier, username, password, role } = req.body;
+    const { email, phone, identifier, username, password, role, totpCode } = req.body;
     const loginInput = identifier || email || phone || username;
     const reqMeta = getReqMeta(req);
-    const result = await authService.login(loginInput, password, role, reqMeta);
+    const result = await authService.login(loginInput, password, role, reqMeta, totpCode);
 
     return ApiResponse.success(res, {
       user: result.user,
@@ -111,20 +111,36 @@ exports.resetPassword = async (req, res, next) => {
 exports.changePassword = async (req, res, next) => {
   try {
     const userId = req.user._id || req.user.id;
-    const { newPassword } = req.body;
+    const { currentPassword, newPassword } = req.body;
 
-    if (!newPassword || newPassword.length < 6) {
-      throw ApiError.badRequest('Please provide a new password (minimum 6 characters).');
+    if (!currentPassword) {
+      throw ApiError.badRequest('Current password is required.');
+    }
+
+    if (!newPassword || newPassword.length < 8) {
+      throw ApiError.badRequest('Please provide a new password (minimum 8 characters).');
     }
 
     const User = require('../models/User');
+    const RefreshToken = require('../models/RefreshToken');
     const ActivityLog = require('../models/ActivityLog');
 
-    const user = await User.findById(userId);
+    const user = await User.findById(userId).select('+password');
     if (!user) throw ApiError.notFound('Account not found');
 
+    const isMatch = await user.matchPassword(currentPassword);
+    if (!isMatch) {
+      throw ApiError.unauthorized('Current password is incorrect.');
+    }
+
     user.password = newPassword;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
+
+    await RefreshToken.updateMany(
+      { user: user._id, isRevoked: false },
+      { $set: { isRevoked: true, revokedAt: new Date() } }
+    );
 
     await ActivityLog.create({
       action: 'Password Changed',
@@ -133,7 +149,7 @@ exports.changePassword = async (req, res, next) => {
       branchId: user.branchId || null
     });
 
-    return ApiResponse.success(res, null, 'Password updated successfully!');
+    return ApiResponse.success(res, null, 'Password updated successfully! Please log in again.');
   } catch (error) {
     next(error);
   }
@@ -201,6 +217,112 @@ exports.deleteAccount = async (req, res, next) => {
     const { password, otp } = req.body;
     const result = await authService.deleteAccount(userId, password, otp);
     return ApiResponse.success(res, null, result.message);
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.setupTotp = async (req, res, next) => {
+  try {
+    const User = require('../models/User');
+    const ActivityLog = require('../models/ActivityLog');
+    const { generateTotpSecret, encryptTotpSecret } = require('../utils/totp');
+
+    const secret = generateTotpSecret();
+    const encrypted = encryptTotpSecret(secret);
+    await User.findByIdAndUpdate(req.user._id, {
+      totpSecretEncrypted: encrypted,
+      totpEnabled: false,
+      lastTotpStep: -1
+    });
+
+    const issuer = encodeURIComponent('SPY Salon');
+    const label = encodeURIComponent(req.user.email || req.user.name || 'Admin');
+    const otpauthUrl = `otpauth://totp/${issuer}:${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+
+    await ActivityLog.create({
+      action: '2FA Setup Initiated',
+      details: `${req.user.name} (${req.user.role}) initiated TOTP 2FA setup.`,
+      user: req.user.name,
+      branchId: req.user.branchId || null
+    });
+
+    return ApiResponse.success(res, { secret, otpauthUrl }, 'TOTP 2FA secret generated. Verify a 6-digit code to enable.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.verifyAndEnableTotp = async (req, res, next) => {
+  try {
+    const User = require('../models/User');
+    const ActivityLog = require('../models/ActivityLog');
+    const { decryptTotpSecret, verifyTotpToken } = require('../utils/totp');
+
+    const user = await User.findById(req.user._id).select('+totpSecretEncrypted +lastTotpStep');
+    if (!user || !user.totpSecretEncrypted) {
+      throw ApiError.badRequest('TOTP setup has not been initiated.');
+    }
+
+    const plainSecret = decryptTotpSecret(user.totpSecretEncrypted);
+    const result = verifyTotpToken(plainSecret, req.body.code, {
+      window: 1,
+      lastStep: user.lastTotpStep ?? -1
+    });
+    if (!result.valid) {
+      throw ApiError.unauthorized('Invalid or replayed TOTP code.');
+    }
+
+    user.totpEnabled = true;
+    user.lastTotpStep = result.step;
+    await user.save();
+
+    await ActivityLog.create({
+      action: '2FA Enabled',
+      details: `${user.name} (${user.role}) enabled TOTP 2FA.`,
+      user: user.name,
+      branchId: user.branchId || null
+    });
+
+    return ApiResponse.success(res, { totpEnabled: true }, 'TOTP 2FA enabled successfully.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.disableTotp = async (req, res, next) => {
+  try {
+    const User = require('../models/User');
+    const ActivityLog = require('../models/ActivityLog');
+    const { decryptTotpSecret, verifyTotpToken } = require('../utils/totp');
+
+    const user = await User.findById(req.user._id).select('+totpSecretEncrypted +lastTotpStep');
+    if (!user || !user.totpEnabled || !user.totpSecretEncrypted) {
+      throw ApiError.badRequest('TOTP 2FA is not enabled.');
+    }
+
+    const plainSecret = decryptTotpSecret(user.totpSecretEncrypted);
+    const result = verifyTotpToken(plainSecret, req.body.code, {
+      window: 1,
+      lastStep: user.lastTotpStep ?? -1
+    });
+    if (!result.valid) {
+      throw ApiError.unauthorized('Invalid or replayed TOTP code.');
+    }
+
+    user.totpEnabled = false;
+    user.totpSecretEncrypted = undefined;
+    user.lastTotpStep = -1;
+    await user.save();
+
+    await ActivityLog.create({
+      action: '2FA Disabled',
+      details: `${user.name} (${user.role}) disabled TOTP 2FA.`,
+      user: user.name,
+      branchId: user.branchId || null
+    });
+
+    return ApiResponse.success(res, { totpEnabled: false }, 'TOTP 2FA disabled.');
   } catch (error) {
     next(error);
   }

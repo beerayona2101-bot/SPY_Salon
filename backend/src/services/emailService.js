@@ -8,8 +8,12 @@ const nodemailer = require('nodemailer');
  * Dynamically get Nodemailer Transporter with current SMTP environment settings
  */
 const getTransporter = () => {
-  const user = process.env.SMTP_USER || 'beerayona143@gmail.com';
-  const pass = (process.env.SMTP_PASS || 'pommmyimeqadzxxk').replace(/\s+/g, '');
+  if (process.env.NODE_ENV === 'test' && !process.env.SMTP_HOST) {
+    return nodemailer.createTransport({ jsonTransport: true });
+  }
+
+  const user = process.env.SMTP_USER || '';
+  const pass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
 
   return nodemailer.createTransport({
     service: 'gmail',

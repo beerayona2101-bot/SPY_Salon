@@ -238,7 +238,7 @@ exports.getEmployeeById = async (req, res, next) => {
   try {
     const employee = await adminService.getEmployeeById(req.params.id);
     if (req.user.role !== 'admin' && String(employee.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized access to this employee profile.');
+      throw ApiError.notFound('Employee profile not found');
     }
     return ApiResponse.success(res, employee, 'Employee profile retrieved');
   } catch (error) {
@@ -267,7 +267,7 @@ exports.updateEmployee = async (req, res, next) => {
     const emp = await Employee.findById(req.params.id);
     if (!emp) throw ApiError.notFound('Employee profile not found');
     if (req.user.role !== 'admin' && String(emp.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized update attempt.');
+      throw ApiError.notFound('Employee profile not found');
     }
 
     const updated = await adminService.updateEmployee(req.params.id, req.body);
@@ -282,7 +282,7 @@ exports.deleteEmployee = async (req, res, next) => {
     const emp = await Employee.findById(req.params.id);
     if (!emp) throw ApiError.notFound('Employee profile not found');
     if (req.user.role !== 'admin' && String(emp.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized deletion attempt.');
+      throw ApiError.notFound('Employee profile not found');
     }
 
     await adminService.deleteEmployee(req.params.id);
@@ -443,7 +443,7 @@ exports.updateAppointmentStatus = async (req, res, next) => {
     const app = await Appointment.findById(req.params.id);
     if (!app) throw ApiError.notFound('Appointment not found');
     if (req.user.role !== 'admin' && String(app.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized access to this appointment.');
+      throw ApiError.notFound('Appointment not found');
     }
 
     const { status, paymentStatus } = req.body;
@@ -469,7 +469,7 @@ exports.respondReschedule = async (req, res, next) => {
     const app = await Appointment.findById(req.params.id);
     if (!app) throw ApiError.notFound('Appointment not found');
     if (req.user.role !== 'admin' && String(app.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized access to this appointment.');
+      throw ApiError.notFound('Appointment not found');
     }
 
     const { action, rejectionReason, newDate, newTime } = req.body;
@@ -517,7 +517,7 @@ exports.deleteAppointment = async (req, res, next) => {
     const app = await Appointment.findById(req.params.id);
     if (!app) throw ApiError.notFound('Appointment not found');
     if (req.user.role !== 'admin' && String(app.branchId) !== String(req.user.branchId)) {
-      throw ApiError.forbidden('Unauthorized access to this appointment.');
+      throw ApiError.notFound('Appointment not found');
     }
 
     await adminService.deleteAppointment(req.params.id);
@@ -1202,6 +1202,11 @@ exports.createTransaction = async (req, res, next) => {
 
 exports.deleteTransaction = async (req, res, next) => {
   try {
+    const txn = await Transaction.findById(req.params.id);
+    if (!txn) throw ApiError.notFound('Transaction not found');
+    if (req.user.role !== 'admin' && String(txn.branchId) !== String(req.user.branchId)) {
+      throw ApiError.notFound('Transaction not found');
+    }
     await adminService.deleteTransaction(req.params.id);
     return ApiResponse.success(res, null, 'Transaction deleted from database');
   } catch (error) {

@@ -31,17 +31,17 @@ exports.getAssignedAppointments = async (req, res, next) => {
       ]
     });
 
+    const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const nameParts = employeeName.split(/\s+/).filter(Boolean);
     const firstName = nameParts[0] || 'staff';
     const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : '';
 
     const nameConditions = [
-      { specialistName: new RegExp(firstName, 'i') },
-      { specialistName: new RegExp(employeeName, 'i') },
-      { specialistName: 'Any Available Specialist' },
-      ...(lastName ? [{ specialistName: new RegExp(lastName, 'i') }] : []),
+      { specialistName: new RegExp(escapeRegex(firstName), 'i') },
+      { specialistName: new RegExp(escapeRegex(employeeName), 'i') },
+      ...(lastName ? [{ specialistName: new RegExp(escapeRegex(lastName), 'i') }] : []),
       ...(empDoc ? [
-        { specialistName: new RegExp(empDoc.name, 'i') },
+        { specialistName: new RegExp(escapeRegex(empDoc.name), 'i') },
         { specialistId: empDoc._id.toString() },
         { employeeId: empDoc._id.toString() }
       ] : []),
@@ -51,14 +51,29 @@ exports.getAssignedAppointments = async (req, res, next) => {
       ] : [])
     ];
 
-    const appointments = await Appointment.find({
-      $or: nameConditions
-    }).sort({ appointmentDate: -1, appointmentTime: -1 });
+    const query = { $or: nameConditions };
+    if (req.branchScope) {
+      query.branchId = req.branchScope;
+    }
+
+    const appointments = await Appointment.find(query).sort({ appointmentDate: -1, appointmentTime: -1 });
 
     const adminService = require('../services/adminService');
     const sanitized = await adminService.sanitizeAppointmentsList(appointments);
 
-    return ApiResponse.success(res, sanitized, 'Assigned appointments list retrieved');
+    // Employees do not see revenue/pricing fields
+    const result = req.user.role === 'employee'
+      ? sanitized.map((a) => {
+          const obj = a && typeof a.toObject === 'function' ? a.toObject() : { ...a };
+          delete obj.price;
+          delete obj.finalAmount;
+          delete obj.discountAmount;
+          delete obj.paymentDetails;
+          return obj;
+        })
+      : sanitized;
+
+    return ApiResponse.success(res, result, 'Assigned appointments list retrieved');
   } catch (error) {
     next(error);
   }
@@ -74,12 +89,18 @@ exports.updateAppointmentStatus = async (req, res, next) => {
     const query = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { bookingId: id };
     const appointment = await Appointment.findOne(query);
     if (!appointment) throw ApiError.notFound('Appointment record not found');
+    if (req.branchScope && String(appointment.branchId || '') !== req.branchScope) {
+      throw ApiError.notFound('Appointment record not found');
+    }
 
-    // Ownership check: must be assigned to this specialist or admin
+    // Ownership check: employee must be assigned to this appointment
     const specFirstName = employeeName.split(' ')[0].toLowerCase();
     const appSpecName = (appointment.specialistName || '').toLowerCase();
-    if (!appSpecName.includes(specFirstName) && req.user.role !== 'admin' && !appSpecName.includes('any available specialist')) {
-      throw ApiError.forbidden('You are not authorized to update this appointment.');
+    const isAssigned = appSpecName.includes(specFirstName) ||
+      String(appointment.specialistId || '') === String(req.user._id) ||
+      String(appointment.employeeId || '') === String(req.user._id);
+    if (req.user.role === 'employee' && !isAssigned) {
+      throw ApiError.notFound('Appointment record not found');
     }
 
     const isRejection = status === 'Staff_Rejected' || status === 'Rejected' || Boolean(rejectionReason);

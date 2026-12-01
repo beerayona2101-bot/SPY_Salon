@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:dio/dio.dart' as dio_pkg;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/api_config.dart';
 import '../models/attendance_model.dart';
+import 'dio_client.dart';
 import 'fcm_service.dart';
+import 'secure_storage_service.dart';
 
 class ApiService {
   /// Probes current base URL directly first; falls back to candidate URLs in parallel if primary fails
@@ -199,8 +202,7 @@ class ApiService {
   }
 
   static Future<Map<String, String>> _getAuthHeaders() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('jwt_token') ?? prefs.getString('auth_token') ?? prefs.getString('token');
+    final token = await SecureStorageService.getAccessToken();
     final headers = {'Content-Type': 'application/json'};
     if (token != null && token.isNotEmpty) {
       headers['Authorization'] = 'Bearer $token';
@@ -208,8 +210,7 @@ class ApiService {
     return headers;
   }
 
-  /// Executes HTTP request with automatic retries for network/socket errors,
-  /// timeout handling, non-sensitive debug logging, and token refresh exchange for 401 status.
+  /// Executes HTTP request via central DioClient with automatic 401 refresh & retry.
   static Future<http.Response?> _requestWithRetry(
     String method,
     String url, {
@@ -223,37 +224,24 @@ class ApiService {
 
     while (attempts <= maxRetries) {
       attempts++;
-      final currentHeaders = headers ?? await _getAuthHeaders();
       try {
-        final uri = Uri.parse(url);
-        debugPrint('[ApiService] $method ${uri.path} (Attempt $attempts/${maxRetries + 1})');
-        final Future<http.Response> reqFuture;
+        final dioRes = await DioClient.instance.request<dynamic>(
+          url,
+          data: body,
+          options: dio_pkg.Options(
+            method: method.toUpperCase(),
+            headers: headers,
+            sendTimeout: timeout,
+            receiveTimeout: timeout,
+            responseType: dio_pkg.ResponseType.plain,
+            validateStatus: (_) => true,
+          ),
+        );
 
-        switch (method.toUpperCase()) {
-          case 'GET':
-            reqFuture = http.get(uri, headers: currentHeaders);
-            break;
-          case 'POST':
-            reqFuture = http.post(uri, headers: currentHeaders, body: body);
-            break;
-          case 'PUT':
-            reqFuture = http.put(uri, headers: currentHeaders, body: body);
-            break;
-          case 'PATCH':
-            reqFuture = http.patch(uri, headers: currentHeaders, body: body);
-            break;
-          case 'DELETE':
-            reqFuture = http.delete(uri, headers: currentHeaders, body: body);
-            break;
-          default:
-            reqFuture = http.get(uri, headers: currentHeaders);
-        }
-
-        response = await reqFuture.timeout(timeout);
-        debugPrint('[ApiService] $method ${uri.path} -> Status ${response.statusCode}');
+        final bodyStr = dioRes.data?.toString() ?? '';
+        response = http.Response(bodyStr, dioRes.statusCode ?? 500);
 
         if (response.statusCode == 401 && attempts == 1) {
-          debugPrint('[ApiService] 401 Unauthorized encountered. Attempting refresh token exchange...');
           final refreshed = await tryRefreshToken();
           if (refreshed) {
             headers = await _getAuthHeaders();
@@ -271,7 +259,6 @@ class ApiService {
 
         return response;
       } catch (e) {
-        debugPrint('[ApiService] $method $url failed on attempt $attempts (${e.runtimeType})');
         if (attempts == 1) {
           try {
             final probe = await checkHealth();
@@ -290,46 +277,43 @@ class ApiService {
     return response;
   }
 
-  /// Refreshes JWT access token using stored refresh_token
+  /// Refreshes JWT access token using stored refresh_token in SecureStorageService
   static Future<bool> tryRefreshToken() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final storedRefreshToken = prefs.getString('refresh_token');
+      final storedRefreshToken = await SecureStorageService.getRefreshToken();
       if (storedRefreshToken == null || storedRefreshToken.isEmpty) {
-        debugPrint('[ApiService] Token refresh skipped: No stored refresh token.');
         return false;
       }
 
-      debugPrint('[ApiService] Exchanging refresh token at POST /api/v1/auth/refresh');
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: json.encode({'refreshToken': storedRefreshToken}),
+      final response = await DioClient.instance.post<dynamic>(
+        '${ApiConfig.baseUrl}/api/v1/auth/refresh',
+        data: {'refreshToken': storedRefreshToken},
+        options: dio_pkg.Options(
+          responseType: dio_pkg.ResponseType.plain,
+          validateStatus: (_) => true,
+        ),
       ).timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        final data = json.decode(response.body);
+        final data = json.decode(response.data?.toString() ?? '{}');
         final payload = data['data'] ?? data;
         final newToken = payload['token'];
         final newRefreshToken = payload['refreshToken'] ?? storedRefreshToken;
         final user = payload['user'];
 
         if (newToken != null && newToken.toString().isNotEmpty) {
-          await prefs.setString('jwt_token', newToken);
-          await prefs.setString('auth_token', newToken);
-          if (newRefreshToken != null) {
-            await prefs.setString('refresh_token', newRefreshToken.toString());
-          }
+          await SecureStorageService.saveTokens(
+            accessToken: newToken.toString(),
+            refreshToken: newRefreshToken?.toString(),
+          );
           if (user != null) {
+            final prefs = await SharedPreferences.getInstance();
             await prefs.setString('user_data', json.encode(user));
           }
-          debugPrint('[ApiService] Token refresh successful!');
           return true;
         }
       }
-    } catch (e) {
-      debugPrint('[ApiService] Token refresh error: $e');
-    }
+    } catch (_) {}
     return false;
   }
 
@@ -533,14 +517,10 @@ class ApiService {
     return {'success': false};
   }
 
-  /// Save session data to SharedPreferences
+  /// Save session tokens to FlutterSecureStorage and non-secret profile to SharedPreferences
   static Future<void> saveSession(String token, Map<String, dynamic> user, {String? refreshToken}) async {
+    await SecureStorageService.saveTokens(accessToken: token, refreshToken: refreshToken);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('jwt_token', token);
-    await prefs.setString('auth_token', token);
-    if (refreshToken != null && refreshToken.isNotEmpty) {
-      await prefs.setString('refresh_token', refreshToken);
-    }
     await prefs.setString('user_data', json.encode(user));
     await FcmService.syncTokenWithBackend();
   }
@@ -615,11 +595,10 @@ class ApiService {
     return true;
   }
 
-  /// Get stored session token
+  /// Get stored session token from encrypted storage
   static Future<String?> getStoredToken() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      return prefs.getString('auth_token') ?? prefs.getString('jwt_token');
+      return await SecureStorageService.getAccessToken();
     } catch (e) {
       debugPrint('[ApiService] Error reading stored token: $e');
     }
@@ -629,11 +608,8 @@ class ApiService {
   /// Clear session on Logout
   static Future<void> clearSession() async {
     await FcmService.unregisterTokenOnLogout();
+    await SecureStorageService.clearTokens();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('jwt_token');
-    await prefs.remove('auth_token');
-    await prefs.remove('token');
-    await prefs.remove('refresh_token');
     await prefs.remove('user_data');
   }
 
@@ -980,6 +956,7 @@ class ApiService {
     String? customerEmail,
     String? customerId,
     String? notes,
+    String? phoneOtp,
   }) async {
     try {
       final user = await getStoredUser();
@@ -1000,6 +977,9 @@ class ApiService {
 
       if (effectiveCustomerId != null && effectiveCustomerId.toString().isNotEmpty) {
         payload['customerId'] = effectiveCustomerId.toString();
+      }
+      if (phoneOtp != null && phoneOtp.trim().isNotEmpty) {
+        payload['phoneOtp'] = phoneOtp.trim();
       }
 
       debugPrint('[ApiService] Booking Request: Date=$appointmentDate Time=$appointmentTime Service="$service" Specialist="${payload['specialistName']}"');
@@ -1045,6 +1025,82 @@ class ApiService {
       'success': false,
       'message': 'Unable to connect to the server. Please verify your connection and try again.'
     };
+  }
+
+  /// Create a Pending Booking Order for Online Payment
+  static Future<Map<String, dynamic>> createBookingOrder({
+    required String customerName,
+    required String customerPhone,
+    String? customerEmail,
+    String? branch,
+    required String service,
+    required String appointmentDate,
+    required String appointmentTime,
+    String? couponCode,
+  }) async {
+    try {
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/appointments/create-order',
+        body: json.encode({
+          'customerName': customerName,
+          'customerPhone': customerPhone,
+          if (customerEmail != null && customerEmail.isNotEmpty) 'customerEmail': customerEmail,
+          if (branch != null && branch.isNotEmpty) 'branch': branch,
+          'service': service,
+          'appointmentDate': appointmentDate,
+          'appointmentTime': appointmentTime,
+          if (couponCode != null && couponCode.isNotEmpty) 'couponCode': couponCode,
+        }),
+      );
+      if (response != null) {
+        final data = json.decode(response.body);
+        return {
+          'success': response.statusCode == 200 || response.statusCode == 201,
+          'data': data['data'],
+          'message': data['message'] ?? 'Order created.',
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error creating booking order.'};
+  }
+
+  /// Verify Razorpay Payment for Booking
+  static Future<Map<String, dynamic>> verifyBookingPayment({
+    required String bookingId,
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    required String customerPhone,
+    required num amount,
+  }) async {
+    try {
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/appointments/verify-payment',
+        body: json.encode({
+          'bookingId': bookingId,
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          'customerPhone': customerPhone,
+          'amount': amount,
+        }),
+      );
+      if (response != null) {
+        final data = json.decode(response.body);
+        return {
+          'success': response.statusCode == 200,
+          'data': data['data'],
+          'message': data['message'] ?? 'Payment verified.',
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error verifying booking payment.'};
   }
 
   /// Fetch Booked / Unavailable Time Slots for a given Date & Specialist
@@ -1527,28 +1583,10 @@ class ApiService {
 
   // --- CUSTOMER / CLIENT REST API METHODS ---
 
-  /// Fetch Client's Appointments History
+  /// Fetch Client's Appointments History (identity resolved from JWT)
   static Future<List<dynamic>?> getCustomerAppointments({Map<String, dynamic>? userParam}) async {
     try {
-      final user = userParam ?? await getStoredUser();
-      final queryParams = <String, String>{};
-      if (user != null) {
-        if (user['name'] != null && user['name'].toString().trim().isNotEmpty) {
-          queryParams['name'] = user['name'].toString().trim();
-        }
-        if (user['email'] != null && user['email'].toString().trim().isNotEmpty) {
-          queryParams['email'] = user['email'].toString().trim();
-        }
-        if (user['phone'] != null && user['phone'].toString().trim().isNotEmpty) {
-          queryParams['phone'] = user['phone'].toString().trim();
-        }
-        if (user['_id'] != null || user['id'] != null) {
-          queryParams['userId'] = (user['_id'] ?? user['id']).toString();
-        }
-      }
-
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/user/appointments')
-          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/user/appointments');
 
       final response = await _requestWithRetry('GET', uri.toString());
 
@@ -1629,12 +1667,16 @@ class ApiService {
   }
 
   /// Change Customer Password
-  static Future<Map<String, dynamic>> changeCustomerPassword(String newPassword) async {
+  static Future<Map<String, dynamic>> changeCustomerPassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
     try {
       final response = await _requestWithRetry(
         'PUT',
         '${ApiConfig.baseUrl}/api/v1/user/profile/change-password',
         body: json.encode({
+          'currentPassword': currentPassword,
           'newPassword': newPassword,
         }),
       );
@@ -1648,16 +1690,12 @@ class ApiService {
     return {'success': false, 'message': 'Network error: Connection failed after retries.'};
   }
 
-  /// Upgrade VIP Membership Tier / Purchase Plan
-  static Future<Map<String, dynamic>> upgradeCustomerMembership(
+  /// Create a Pending Membership Order (server computes amount)
+  static Future<Map<String, dynamic>> createMembershipOrder(
     String tier, {
     String? billingCycle,
-    String? customerName,
-    String? customerEmail,
-    String? customerPhone,
   }) async {
     try {
-      final user = await getStoredUser();
       final planCode = tier.toLowerCase()
           .replaceAll(' membership', '')
           .replaceAll(' vip', '')
@@ -1667,24 +1705,51 @@ class ApiService {
           .replaceAll('👑', '')
           .replaceAll('💎', '')
           .trim();
-      final body = {
-        'tier': tier,
-        'planCode': planCode.isEmpty ? 'standard' : planCode,
-        'billingCycle': billingCycle ?? 'monthly',
-        'customerName': customerName ?? user?['name'] ?? 'Valued VIP Guest',
-        'customerEmail': customerEmail ?? user?['email'] ?? 'guest@spysalon.com',
-        'customerPhone': customerPhone ?? user?['phone'] ?? '+91 94906 44434',
-      };
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/membership/create-order',
+        body: json.encode({
+          'planCode': planCode.isEmpty ? 'standard' : planCode,
+          'billingCycle': billingCycle ?? 'monthly',
+        }),
+      );
+      if (response != null) {
+        final result = json.decode(response.body);
+        final bool isSuccess = response.statusCode == 200 || response.statusCode == 201;
+        return {
+          'success': isSuccess,
+          'message': result['message'] ?? 'Order created.',
+          'data': result['data'],
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error: Connection failed after retries.'};
+  }
+
+  /// Verify Payment & Activate VIP Membership
+  static Future<Map<String, dynamic>> upgradeCustomerMembership({
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    String? paymentMethod,
+  }) async {
+    try {
       final response = await _requestWithRetry(
         'POST',
         '${ApiConfig.baseUrl}/api/v1/membership/purchase',
-        body: json.encode(body),
+        body: json.encode({
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          if (paymentMethod != null) 'paymentMethod': paymentMethod,
+        }),
       );
       if (response != null) {
         final result = json.decode(response.body);
         final bool isSuccess = response.statusCode == 200 || response.statusCode == 201;
         if (isSuccess) {
-          // Immediately refresh user profile in local cache
           await fetchCurrentUserProfile();
         }
         return {
@@ -1699,14 +1764,10 @@ class ApiService {
     return {'success': false, 'message': 'Network error: Connection failed after retries.'};
   }
 
-  /// Fetch user membership details from backend
+  /// Fetch user membership details from backend (identity resolved from JWT)
   static Future<Map<String, dynamic>?> getMyMembership() async {
     try {
-      final user = await getStoredUser();
-      final email = user?['email']?.toString().trim();
-      final url = email != null && email.isNotEmpty
-          ? '${ApiConfig.baseUrl}/api/v1/membership/my-membership?email=${Uri.encodeComponent(email)}'
-          : '${ApiConfig.baseUrl}/api/v1/user/membership';
+      final url = '${ApiConfig.baseUrl}/api/v1/membership/my-membership';
 
       final response = await _requestWithRetry('GET', url);
       if (response != null && (response.statusCode == 200 || response.statusCode == 201)) {

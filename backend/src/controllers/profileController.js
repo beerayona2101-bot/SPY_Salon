@@ -229,17 +229,33 @@ exports.updateProfile = async (req, res, next) => {
 exports.changePassword = async (req, res, next) => {
   try {
     const userId = req.user._id || req.user.id;
-    const { newPassword } = req.body;
+    const { currentPassword, newPassword } = req.body;
 
-    if (!newPassword || newPassword.length < 6) {
-      throw ApiError.badRequest('Please provide a new password (minimum 6 characters).');
+    if (!currentPassword) {
+      throw ApiError.badRequest('Current password is required.');
     }
 
-    const user = await User.findById(userId);
+    if (!newPassword || newPassword.length < 8) {
+      throw ApiError.badRequest('Please provide a new password (minimum 8 characters).');
+    }
+
+    const RefreshToken = require('../models/RefreshToken');
+    const user = await User.findById(userId).select('+password');
     if (!user) throw ApiError.notFound('Account not found');
 
+    const isMatch = await user.matchPassword(currentPassword);
+    if (!isMatch) {
+      throw ApiError.unauthorized('Current password is incorrect.');
+    }
+
     user.password = newPassword;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
+
+    await RefreshToken.updateMany(
+      { user: user._id, isRevoked: false },
+      { $set: { isRevoked: true, revokedAt: new Date() } }
+    );
 
     await ActivityLog.create({
       action: 'Password Changed',
@@ -248,7 +264,7 @@ exports.changePassword = async (req, res, next) => {
       branchId: user.branchId || null
     });
 
-    return ApiResponse.success(res, null, 'Password updated successfully!');
+    return ApiResponse.success(res, null, 'Password updated successfully! Please log in again.');
   } catch (error) {
     next(error);
   }

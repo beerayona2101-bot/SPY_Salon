@@ -5,24 +5,25 @@ const express = require('express');
 const router = express.Router();
 const profileController = require('../controllers/profileController');
 const { protect } = require('../middlewares/authMiddleware');
-const { validateRequest } = require('../middlewares/validateRequest');
+const { validate } = require('../middlewares/zodValidate');
+const schemas = require('../middlewares/routeSchemas');
 
 // Protect all profile routes
 router.use(protect);
 
 // Avatar Upload & Delete
-router.post('/avatar', profileController.uploadAvatar);
-router.delete('/avatar', profileController.removeAvatar);
+router.post('/avatar', validate({ params: schemas.emptyObj, query: schemas.emptyObj }), profileController.uploadAvatar);
+router.delete('/avatar', validate({ params: schemas.emptyObj, query: schemas.emptyObj }), profileController.removeAvatar);
 
 // Profile Details Update & Password Change
-router.put('/details', validateRequest({ email: ['email'], phone: ['phone'] }), profileController.updateProfile);
-router.put('/change-password', validateRequest({ required: ['newPassword'], password: ['newPassword'] }), profileController.changePassword);
+router.put('/details', validate({ params: schemas.emptyObj, query: schemas.emptyObj }), profileController.updateProfile);
+router.put('/change-password', validate({ body: schemas.changePasswordBody, params: schemas.emptyObj, query: schemas.emptyObj }), profileController.changePassword);
 
 // Service Packages Management
-router.get('/packages', profileController.getUserPackages);
-router.post('/packages/book', profileController.bookPackageSession);
+router.get('/packages', validate(schemas.strictEmptyGet), profileController.getUserPackages);
+router.post('/packages/book', validate({ params: schemas.emptyObj, query: schemas.emptyObj }), profileController.bookPackageSession);
 
 // Account Deletion
-router.delete('/account', profileController.deleteAccount);
+router.delete('/account', validate({ params: schemas.emptyObj, query: schemas.emptyObj }), profileController.deleteAccount);
 
 module.exports = router;
