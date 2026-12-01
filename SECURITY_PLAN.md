@@ -177,20 +177,21 @@ All routes use `protect` + `authorize('employee', 'admin', 'manager', 'reception
 
 ---
 
-## 6. Permission Matrix (`Role x Action x Resource`) — Phase 1B
+## 6. Permission Matrix (`Role x Action x Resource`) — Phase 1B (Updated)
 
 > **Roles in codebase**: `admin` (platform/owner), `manager` (branch manager), `receptionist` (front-desk branch staff), `employee` (stylist/specialist), `customer` (client).
 
 | Resource | Action | `admin` | `manager` | `receptionist` | `employee` | `customer` |
 |---|---|---|---|---|---|---|
-| **Appointments** (`/admin/appointments`) | List / Create / Update / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | — (403) | — (403) |
-| **Appointments** (`/employee/appointments`) | View / Walk-in / Status / Reschedule | All branches | Own `branchId` | Own `branchId` | Own `branchId` / assigned | — (403) |
-| **Appointments** (`/user/appointments`, `/user/history`) | View own / Cancel / Reschedule | Own / Admin | — | — | — | Own only (404 cross-user) |
-| **Employees** (`/admin/employees`) | List / View / Create / Update / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | — (403) | — (403) |
-| **Customers** (`/admin/customers`) | List / Create / Update / Delete | All branches | Own `branchId` only | Own `branchId` only | — (403) | — (403) |
-| **Services & Offers** (`/admin/services`, `/admin/offers`) | CRUD | Yes | Own `branchId` / Global | Own `branchId` / Global | — (403) | Read public only |
-| **Transactions & Payrolls** (`/admin/transactions`, `/admin/payrolls`) | List / Create / Delete | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | View own payrolls (`/employee/payrolls`) | — (403) |
-| **Leaves & Attendance** (`/admin/leaves`, `/admin/attendance`) | Approve / Reject / Record | All branches | Own `branchId` only | Own `branchId` only | Clock-in/out & own leaves (`/employee/*`) | — (403) |
+| **Appointments** (`/admin/appointments`) | Create / Reschedule / Cancel / Check-in | All branches | Own `branchId` only (404 cross-branch) | Own `branchId` only (404 cross-branch) | — (403) | — (403) |
+| **Appointments** (`/employee/appointments`) | View / Mark Complete | All branches | Own `branchId` | Own `branchId` | **Own assigned only** (no revenue fields, 404 others) | — (403) |
+| **Appointments** (`/user/appointments`, `/user/history`) | View own / Cancel / Reschedule | Own / Admin | — | — | — | **Own only; >= 2h before start** (configurable) |
+| **Staff / Employees** (`/admin/employees`) | View / Create / Update / Delete | All branches | Own `branchId` only (404 cross-branch) | **No (403)** | — (403) | — (403) |
+| **Services & Prices** (`/admin/services`) | Create / Update / Delete Prices | All branches | Own `branchId` / Global | **No (403)** (read-only `GET`) | — (403) | Read public only |
+| **Offers & Coupons** (`/admin/offers`) | View / Create / Update / Delete | All branches | Own `branchId` / Global | **No (403)** | — (403) | Read public only |
+| **Reports & Analytics** (`/admin/analytics`, `/export`, `/activity-logs`, `/payrolls`) | View / Export | All branches | Own `branchId` only | **No (403)** | Own payrolls only (`/employee/payrolls`) | — (403) |
+| **Payments / Transactions** (`/admin/transactions`) | Record / View | All branches | Own `branchId` only | Own `branchId` only (take payments) | **No revenue (403)** | Own checkout only |
+| **Customer Lists** (`/admin/customers`, `/employee/customers`) | List / Create | All branches | Own `branchId` only | Own `branchId` only | **No (403)** | — (403) |
 | **Enquiry Templates** (`/enquiry-templates/admin`) | CRUD | Yes | Yes | — (403) | — (403) | Read public only (403 admin) |
 | **Uploads** (`/upload/single`, `/multiple`) | Upload JPEG/PNG/WebP | Yes | Yes | Yes | Yes | — (403) |
 | **Notifications & Device Tokens** (`/notifications/*`) | Read / Mark / Delete / Register | Own + Admin/All | Own + Admin/All | Own | Own | Own only (404 cross-user) |

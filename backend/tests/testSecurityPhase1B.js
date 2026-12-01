@@ -21,6 +21,8 @@ const Transaction = require('../src/models/Transaction');
 const authService = require('../src/services/authService');
 const errorHandler = require('../src/middlewares/errorHandler');
 const adminRoutes = require('../src/routes/adminRoutes');
+const employeeRoutes = require('../src/routes/employeeRoutes');
+const userRoutes = require('../src/routes/userRoutes');
 const publicRoutes = require('../src/routes/publicRoutes');
 
 let mongoServer;
@@ -33,6 +35,8 @@ const buildTestApp = () => {
   const testApp = express();
   testApp.use(express.json({ limit: '1mb' }));
   testApp.use('/api/v1/admin', adminRoutes);
+  testApp.use('/api/v1/employee', employeeRoutes);
+  testApp.use('/api/v1/user', userRoutes);
   testApp.use('/api/v1', publicRoutes);
   testApp.use(errorHandler);
   return testApp;
@@ -186,4 +190,126 @@ test('2. Role x Branch isolation matrix: cross-branch returns 404, unassigned ma
   // admin unrestricted across branches -> 200
   assert.equal((await request(app).get(`/api/v1/admin/employees/${empB._id}`).set('Authorization', `Bearer ${adminToken}`)).status, 200);
   assert.equal((await request(app).put(`/api/v1/admin/appointments/${apptB._id}`).set('Authorization', `Bearer ${adminToken}`).send({ status: 'Completed' })).status, 200);
+});
+
+test('3. Cancelled appointment slot can be rebooked by another customer', async () => {
+  const c1 = await User.create({ name: 'Rebook 1', email: 'rb1@test.com', phone: '9333300001', password: 'Password123!', role: 'customer' });
+  const c2 = await User.create({ name: 'Rebook 2', email: 'rb2@test.com', phone: '9333300002', password: 'Password123!', role: 'customer' });
+  const t1 = authService.generateAccessToken(c1);
+  const t2 = authService.generateAccessToken(c2);
+
+  const b1 = await request(app)
+    .post('/api/v1/appointments/public-book')
+    .set('Authorization', `Bearer ${t1}`)
+    .send({
+      customerName: 'Rebook 1',
+      customerPhone: '9333300001',
+      branch: 'Jubilee Hills',
+      service: 'Signature Cut',
+      specialistName: 'Meera',
+      appointmentDate: '2099-12-29',
+      appointmentTime: '02:00 PM'
+    });
+  assert.equal(b1.status, 201);
+
+  // Cancel via user or admin
+  await Appointment.findByIdAndUpdate(b1.body.data._id, { status: 'Cancelled', slotKeys: [] });
+
+  // Second customer can now book the exact same slot
+  const b2 = await request(app)
+    .post('/api/v1/appointments/public-book')
+    .set('Authorization', `Bearer ${t2}`)
+    .send({
+      customerName: 'Rebook 2',
+      customerPhone: '9333300002',
+      branch: 'Jubilee Hills',
+      service: 'Signature Cut',
+      specialistName: 'Meera',
+      appointmentDate: '2099-12-29',
+      appointmentTime: '02:00 PM'
+    });
+  assert.equal(b2.status, 201);
+});
+
+test('4. Permission matrix: receptionist restrictions, employee isolation/no-revenue/no-customers, customer 2h cancel cutoff', async () => {
+  // Receptionist cannot change prices/services, offers, staff, or view reports (403)
+  assert.equal((await request(app).post('/api/v1/admin/services').set('Authorization', `Bearer ${receptionistAToken}`).send({ name: 'Hack' })).status, 403);
+  assert.equal((await request(app).get('/api/v1/admin/offers').set('Authorization', `Bearer ${receptionistAToken}`)).status, 403);
+  assert.equal((await request(app).get('/api/v1/admin/employees').set('Authorization', `Bearer ${receptionistAToken}`)).status, 403);
+  assert.equal((await request(app).get('/api/v1/admin/analytics').set('Authorization', `Bearer ${receptionistAToken}`)).status, 403);
+  assert.equal((await request(app).get('/api/v1/admin/export/appointments').set('Authorization', `Bearer ${receptionistAToken}`)).status, 403);
+  // Receptionist CAN take payments / view transactions in own branch
+  assert.equal((await request(app).get('/api/v1/admin/transactions').set('Authorization', `Bearer ${receptionistAToken}`)).status, 200);
+
+  // Employee cannot access customer lists (403)
+  assert.equal((await request(app).get('/api/v1/employee/customers').set('Authorization', `Bearer ${employeeToken}`)).status, 403);
+
+  // Employee only sees own assigned appointments (without revenue fields) & gets 404 for other staff bookings
+  await Appointment.create({
+    bookingId: 'SPY-EMP-OWN',
+    customerName: 'Own Client',
+    customerPhone: '9444400001',
+    branch: 'Jubilee Hills',
+    branchId: branchA._id.toString(),
+    service: 'Signature Cut',
+    specialistName: 'Employee',
+    specialistId: employeeUser._id.toString(),
+    price: 1200,
+    finalAmount: 1200,
+    appointmentDate: '2099-12-28',
+    appointmentTime: '11:00 AM',
+    status: 'Confirmed'
+  });
+  const otherStaffAppt = await Appointment.create({
+    bookingId: 'SPY-EMP-OTHER',
+    customerName: 'Other Client',
+    customerPhone: '9444400002',
+    branch: 'Jubilee Hills',
+    branchId: branchA._id.toString(),
+    service: 'Signature Cut',
+    specialistName: 'Meera',
+    price: 1200,
+    finalAmount: 1200,
+    appointmentDate: '2099-12-28',
+    appointmentTime: '12:00 PM',
+    status: 'Confirmed'
+  });
+
+  const empList = await request(app).get('/api/v1/employee/appointments').set('Authorization', `Bearer ${employeeToken}`);
+  assert.equal(empList.status, 200);
+  const empIds = empList.body.data.map(a => a.bookingId);
+  assert.ok(empIds.includes('SPY-EMP-OWN'));
+  assert.ok(!empIds.includes('SPY-EMP-OTHER'));
+  const ownRec = empList.body.data.find(a => a.bookingId === 'SPY-EMP-OWN');
+  assert.equal(ownRec.price, undefined);
+  assert.equal(ownRec.finalAmount, undefined);
+
+  const otherUpdate = await request(app)
+    .put(`/api/v1/employee/appointments/${otherStaffAppt._id}/status`)
+    .set('Authorization', `Bearer ${employeeToken}`)
+    .send({ status: 'Completed' });
+  assert.equal(otherUpdate.status, 404);
+
+  // Customer cannot cancel own booking within 2 hours of start
+  const soonDate = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes from now
+  const kolkataDate = soonDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const kolkataTime = soonDate.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true });
+  const soonAppt = await Appointment.create({
+    bookingId: 'SPY-SOON-1',
+    customerId: customerUser._id.toString(),
+    customerName: customerUser.name,
+    customerPhone: customerUser.phone,
+    branch: 'Jubilee Hills',
+    branchId: branchA._id.toString(),
+    service: 'Signature Cut',
+    appointmentDate: kolkataDate,
+    appointmentTime: kolkataTime,
+    status: 'Confirmed'
+  });
+
+  const lateCancel = await request(app)
+    .post(`/api/v1/user/appointments/${soonAppt._id}/cancel`)
+    .set('Authorization', `Bearer ${customerToken}`)
+    .send({ reason: 'Too late' });
+  assert.equal(lateCancel.status, 400);
 });

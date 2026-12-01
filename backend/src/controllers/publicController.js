@@ -1039,7 +1039,8 @@ exports.createBookingOrder = async (req, res, next) => {
         amount: finalAmount,
         discountAmount,
         couponCode: appointment.couponCode,
-        currency: 'INR'
+        currency: 'INR',
+        keyId: process.env.RAZORPAY_KEY_ID || null
       }
     });
   } catch (error) {

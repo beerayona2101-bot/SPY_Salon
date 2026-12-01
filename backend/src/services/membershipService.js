@@ -250,7 +250,8 @@ const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly',
     planCode: plan.code,
     planName: plan.name,
     billingCycle: cleanCycle,
-    expiresAt
+    expiresAt,
+    keyId: process.env.RAZORPAY_KEY_ID || null
   };
 };
 

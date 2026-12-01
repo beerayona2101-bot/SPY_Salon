@@ -86,6 +86,32 @@ exports.getUserAppointments = async (req, res, next) => {
   }
 };
 
+const parseAppointmentStartMs = (dateStr, timeStr) => {
+  if (!dateStr) return null;
+  const cleanDate = String(dateStr).trim();
+  const cleanTime = String(timeStr || '09:00 AM').trim().toUpperCase();
+  const match = cleanTime.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const meridiem = match[3];
+  if (meridiem === 'PM' && hours !== 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  const iso = `${cleanDate}T${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:00+05:30`;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+const assertCustomerChangeWindow = (appointment, user) => {
+  if (!user || user.role === 'admin') return;
+  const cutoffHours = Number(process.env.BOOKING_CHANGE_CUTOFF_HOURS ?? 2);
+  if (!(cutoffHours > 0)) return;
+  const startMs = parseAppointmentStartMs(appointment.appointmentDate, appointment.appointmentTime);
+  if (startMs !== null && (startMs - Date.now()) < cutoffHours * 3600 * 1000) {
+    throw ApiError.badRequest(`Bookings can only be cancelled or rescheduled at least ${cutoffHours} hours before the scheduled start time.`);
+  }
+};
+
 exports.requestReschedule = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -109,6 +135,8 @@ exports.requestReschedule = async (req, res, next) => {
     if (!isOwner && req.user.role !== 'admin') {
       throw ApiError.notFound('Appointment not found');
     }
+
+    assertCustomerChangeWindow(appointment, req.user);
 
     // Eligibility check
     const currentStatus = appointment.status || 'Pending';
@@ -209,6 +237,8 @@ exports.cancelAppointment = async (req, res, next) => {
     if (!isOwner && req.user.role !== 'admin') {
       throw ApiError.notFound('Appointment not found');
     }
+
+    assertCustomerChangeWindow(appointment, req.user);
 
     const currentStatus = appointment.status || 'Pending';
     if (['Completed', 'Cancelled', 'No Show'].includes(currentStatus)) {

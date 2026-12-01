@@ -10,46 +10,48 @@ router.use(protect);
 router.use(authorize('admin', 'manager', 'receptionist'));
 router.use(scopeToBranch);
 
-// Analytics & Reports
+const managerOrAdmin = authorize('admin', 'manager');
+
+// Analytics & Reports (Admin & Manager only — Receptionist blocked)
 router.get('/landing-settings', adminController.getAdminLandingSettings);
-router.put('/landing-settings', adminController.updateLandingSettings);
-router.get('/analytics', adminController.getAnalytics);
-router.get('/activity-logs', adminController.getActivityLogs);
-router.post('/activity-logs', adminController.createActivityLog);
+router.put('/landing-settings', managerOrAdmin, adminController.updateLandingSettings);
+router.get('/analytics', managerOrAdmin, adminController.getAnalytics);
+router.get('/activity-logs', managerOrAdmin, adminController.getActivityLogs);
+router.post('/activity-logs', managerOrAdmin, adminController.createActivityLog);
 router.get('/notifications', adminController.getNotifications);
 router.put('/notifications/read', adminController.markNotificationRead);
-router.get('/export/:module', adminController.exportData);
+router.get('/export/:module', managerOrAdmin, adminController.exportData);
 
-// Offers & Coupons Routes (CRUD)
-router.get('/offers', adminController.getAdminOffers);
-router.post('/offers', validateRequest({ required: ['title', 'code'] }), adminController.createOffer);
-router.put('/offers/:id', adminController.updateOffer);
-router.delete('/offers/:id', adminController.deleteOffer);
+// Offers & Coupons Routes (Admin & Manager only)
+router.get('/offers', managerOrAdmin, adminController.getAdminOffers);
+router.post('/offers', managerOrAdmin, validateRequest({ required: ['title', 'code'] }), adminController.createOffer);
+router.put('/offers/:id', managerOrAdmin, adminController.updateOffer);
+router.delete('/offers/:id', managerOrAdmin, adminController.deleteOffer);
 
-// Employee Routes (CRUD)
-router.get('/employees', adminController.getEmployees);
-router.get('/employees/:id', adminController.getEmployeeById);
-router.post('/employees', validateRequest({ required: ['name'], email: ['email'], phone: ['phone'], name: ['name'] }), adminController.createEmployee);
-router.put('/employees/:id', validateRequest({ email: ['email'], phone: ['phone'] }), adminController.updateEmployee);
-router.delete('/employees/:id', adminController.deleteEmployee);
+// Employee Routes (Admin & Manager only)
+router.get('/employees', managerOrAdmin, adminController.getEmployees);
+router.get('/employees/:id', managerOrAdmin, adminController.getEmployeeById);
+router.post('/employees', managerOrAdmin, validateRequest({ required: ['name'], email: ['email'], phone: ['phone'], name: ['name'] }), adminController.createEmployee);
+router.put('/employees/:id', managerOrAdmin, validateRequest({ email: ['email'], phone: ['phone'] }), adminController.updateEmployee);
+router.delete('/employees/:id', managerOrAdmin, adminController.deleteEmployee);
 
 // Customer Routes (CRUD)
 router.get('/customers', adminController.getCustomers);
 router.post('/customers', validateRequest({ required: ['name'], email: ['email'], phone: ['phone'], name: ['name'] }), adminController.createCustomer);
 router.put('/customers/:id', validateRequest({ email: ['email'], phone: ['phone'] }), adminController.updateCustomer);
-router.delete('/customers/:id', adminController.deleteCustomer);
+router.delete('/customers/:id', managerOrAdmin, adminController.deleteCustomer);
 
-// Service Routes (CRUD)
+// Service Routes (Receptionist can read; only Admin/Manager can change services/prices)
 router.get('/services', adminController.getAdminServices);
-router.post('/services', validateRequest({ required: ['name'] }), adminController.createService);
-router.put('/services/:id', adminController.updateService);
-router.delete('/services/:id', adminController.deleteService);
+router.post('/services', managerOrAdmin, validateRequest({ required: ['name'] }), adminController.createService);
+router.put('/services/:id', managerOrAdmin, adminController.updateService);
+router.delete('/services/:id', managerOrAdmin, adminController.deleteService);
 
-// Membership Routes (CRUD)
+// Membership Routes (Admin & Manager only for price/plan changes)
 router.get('/memberships', adminController.getAdminMemberships);
-router.post('/memberships', validateRequest({ required: ['name'] }), adminController.createMembership);
-router.put('/memberships/:id', adminController.updateMembership);
-router.delete('/memberships/:id', adminController.deleteMembership);
+router.post('/memberships', managerOrAdmin, validateRequest({ required: ['name'] }), adminController.createMembership);
+router.put('/memberships/:id', managerOrAdmin, adminController.updateMembership);
+router.delete('/memberships/:id', managerOrAdmin, adminController.deleteMembership);
 
 // Appointment Routes (CRUD & Reschedule Workflow)
 router.get('/appointments', adminController.getAdminAppointments);
@@ -80,11 +82,11 @@ router.post('/attendance/:id/clock-out', adminController.adminClockOutAttendance
 router.get('/reviews', adminController.getReviews);
 router.delete('/reviews/:id', adminController.deleteReview);
 
-// Payroll & Salary Slip Routes
-router.get('/payrolls', adminController.getPayrolls);
-router.post('/payrolls', validateRequest({ required: ['employeeName'], nonNegativeNumber: ['baseSalary'] }), adminController.createPayroll);
-router.put('/payrolls/:id/status', adminController.updatePayrollStatus);
-router.delete('/payrolls/:id', adminController.deletePayroll);
+// Payroll & Salary Slip Routes (Admin & Manager only)
+router.get('/payrolls', managerOrAdmin, adminController.getPayrolls);
+router.post('/payrolls', managerOrAdmin, validateRequest({ required: ['employeeName'], nonNegativeNumber: ['baseSalary'] }), adminController.createPayroll);
+router.put('/payrolls/:id/status', managerOrAdmin, adminController.updatePayrollStatus);
+router.delete('/payrolls/:id', managerOrAdmin, adminController.deletePayroll);
 
 // Financial Ledger & Transactions Routes
 router.get('/transactions', adminController.getTransactions);

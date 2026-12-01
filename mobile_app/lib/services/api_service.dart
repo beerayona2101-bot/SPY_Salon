@@ -980,6 +980,7 @@ class ApiService {
     String? customerEmail,
     String? customerId,
     String? notes,
+    String? phoneOtp,
   }) async {
     try {
       final user = await getStoredUser();
@@ -1000,6 +1001,9 @@ class ApiService {
 
       if (effectiveCustomerId != null && effectiveCustomerId.toString().isNotEmpty) {
         payload['customerId'] = effectiveCustomerId.toString();
+      }
+      if (phoneOtp != null && phoneOtp.trim().isNotEmpty) {
+        payload['phoneOtp'] = phoneOtp.trim();
       }
 
       debugPrint('[ApiService] Booking Request: Date=$appointmentDate Time=$appointmentTime Service="$service" Specialist="${payload['specialistName']}"');
@@ -1045,6 +1049,82 @@ class ApiService {
       'success': false,
       'message': 'Unable to connect to the server. Please verify your connection and try again.'
     };
+  }
+
+  /// Create a Pending Booking Order for Online Payment
+  static Future<Map<String, dynamic>> createBookingOrder({
+    required String customerName,
+    required String customerPhone,
+    String? customerEmail,
+    String? branch,
+    required String service,
+    required String appointmentDate,
+    required String appointmentTime,
+    String? couponCode,
+  }) async {
+    try {
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/appointments/create-order',
+        body: json.encode({
+          'customerName': customerName,
+          'customerPhone': customerPhone,
+          if (customerEmail != null && customerEmail.isNotEmpty) 'customerEmail': customerEmail,
+          if (branch != null && branch.isNotEmpty) 'branch': branch,
+          'service': service,
+          'appointmentDate': appointmentDate,
+          'appointmentTime': appointmentTime,
+          if (couponCode != null && couponCode.isNotEmpty) 'couponCode': couponCode,
+        }),
+      );
+      if (response != null) {
+        final data = json.decode(response.body);
+        return {
+          'success': response.statusCode == 200 || response.statusCode == 201,
+          'data': data['data'],
+          'message': data['message'] ?? 'Order created.',
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error creating booking order.'};
+  }
+
+  /// Verify Razorpay Payment for Booking
+  static Future<Map<String, dynamic>> verifyBookingPayment({
+    required String bookingId,
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    required String customerPhone,
+    required num amount,
+  }) async {
+    try {
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/appointments/verify-payment',
+        body: json.encode({
+          'bookingId': bookingId,
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          'customerPhone': customerPhone,
+          'amount': amount,
+        }),
+      );
+      if (response != null) {
+        final data = json.decode(response.body);
+        return {
+          'success': response.statusCode == 200,
+          'data': data['data'],
+          'message': data['message'] ?? 'Payment verified.',
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error verifying booking payment.'};
   }
 
   /// Fetch Booked / Unavailable Time Slots for a given Date & Specialist
