@@ -3,6 +3,7 @@
  * Processes images through Sharp compression and saves to Cloudinary.
  */
 const { compressAndUploadImage } = require('../services/cloudinaryService');
+const UploadedImage = require('../models/UploadedImage');
 const ApiResponse = require('../utils/apiResponse');
 const ApiError = require('../utils/apiError');
 
@@ -43,7 +44,7 @@ exports.uploadSingleImage = async (req, res, next) => {
     }
 
     const folderCategory = resolveFolder(req.body?.folder, 'services');
-    const uploadResult = await compressAndUploadImage(req.file.buffer, folderCategory);
+    const uploadResult = await compressAndUploadImage(req.file.buffer, folderCategory, req.user?._id || null);
 
     return ApiResponse.success(res, {
       url: uploadResult.url,
@@ -72,7 +73,7 @@ exports.uploadMultipleImages = async (req, res, next) => {
     }
 
     const folderCategory = resolveFolder(req.body?.folder, 'gallery');
-    const uploadPromises = req.files.map(file => compressAndUploadImage(file.buffer, folderCategory));
+    const uploadPromises = req.files.map(file => compressAndUploadImage(file.buffer, folderCategory, req.user?._id || null));
     const results = await Promise.all(uploadPromises);
 
     const uploadedUrls = results.map(r => r.url);
@@ -81,6 +82,23 @@ exports.uploadMultipleImages = async (req, res, next) => {
       images: results,
       urls: uploadedUrls
     }, `${results.length} images compressed and uploaded successfully`);
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.getUploadedImage = async (req, res, next) => {
+  try {
+    const doc = await UploadedImage.findOne({ imageId: req.params.imageId }).lean();
+    if (!doc || !doc.data) {
+      throw ApiError.notFound('Image not found');
+    }
+
+    const buf = Buffer.isBuffer(doc.data) ? doc.data : Buffer.from(doc.data.buffer || doc.data);
+    res.setHeader('Content-Type', doc.mimeType || 'image/webp');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.status(200).send(buf);
   } catch (error) {
     next(error);
   }

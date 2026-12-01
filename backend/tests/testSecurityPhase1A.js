@@ -225,7 +225,12 @@ test('3. Uploads require staff/admin auth, reject SVG/bad magic bytes, and re-en
       contentType: 'image/png'
     });
   assert.equal(okRes.status, 200);
-  assert.match(okRes.body.data.url, /^\/uploads\/img_[a-f0-9]+\.webp$/);
+  assert.match(okRes.body.data.url, /^\/api\/v1\/upload\/file\/img_[a-f0-9]+\.webp$/);
+
+  const fetchImg = await request(app).get(okRes.body.data.url);
+  assert.equal(fetchImg.status, 200);
+  assert.equal(fetchImg.headers['content-type'], 'image/webp');
+  assert.equal(fetchImg.headers['x-content-type-options'], 'nosniff');
 });
 
 test('4. Appointment & history IDOR is blocked and cross-user cancel returns 404', async () => {

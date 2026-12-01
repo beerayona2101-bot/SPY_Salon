@@ -54,7 +54,8 @@ const PUBLIC_ALLOWLIST = new Set([
   'POST /api/v1/whatsapp/webhook',
   'GET /api/v1/whatsapp/status/:enquiryId',
   'GET /api/v1/whatsapp/logs',
-  'POST /api/v1/whatsapp/send-test'
+  'POST /api/v1/whatsapp/send-test',
+  'GET /api/v1/upload/file/:imageId'
 ]);
 
 const collectRoutes = (stack, prefix = '') => {
