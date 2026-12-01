@@ -122,7 +122,7 @@ const publicBookBody = z.object({
   appointmentDate: z.string().min(4).max(30),
   appointmentTime: z.string().min(3).max(30),
   paymentMethod: z.string().max(40).optional(),
-  paymentDetails: z.record(z.any()).optional(),
+  paymentDetails: z.record(z.string(), z.any()).optional(),
   notes: z.string().max(500).optional(),
   packageTier: z.string().max(80).optional(),
   packageName: z.string().max(80).optional(),

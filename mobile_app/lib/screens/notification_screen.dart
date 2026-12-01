@@ -55,6 +55,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
       final success = await ApiService.markAllNotificationsRead();
       if (success && mounted) {
         await _loadNotifications();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('All notifications marked as read.'),

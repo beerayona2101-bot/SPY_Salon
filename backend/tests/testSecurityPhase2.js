@@ -155,3 +155,14 @@ test('4. ActivityLog is strictly append-only (updates and deletes rejected)', as
     /append-only/
   );
 });
+
+test('5. Nodemailer 10.x + mock jsonTransport sends password reset OTP email', async () => {
+  const emailService = require('../src/services/emailService');
+  const info = await emailService.sendPasswordResetOtpEmail({
+    email: 'otpcheck@test.com',
+    name: 'OTP Tester',
+    otp: '482910'
+  });
+  assert.equal(info.success, true);
+  assert.ok(info.messageId);
+});

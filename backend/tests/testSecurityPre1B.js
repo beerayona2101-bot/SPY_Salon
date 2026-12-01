@@ -23,6 +23,7 @@ const Otp = require('../src/models/Otp');
 const Appointment = require('../src/models/Appointment');
 const MembershipPlan = require('../src/models/MembershipPlan');
 const CustomerMembership = require('../src/models/CustomerMembership');
+const WebhookEvent = require('../src/models/WebhookEvent');
 
 const authService = require('../src/services/authService');
 const errorHandler = require('../src/middlewares/errorHandler');
@@ -47,6 +48,7 @@ const buildTestApp = () => {
 test.before(async () => {
   mongoServer = await MongoMemoryServer.create({ instance: { launchTimeout: 30000 } });
   await mongoose.connect(mongoServer.getUri());
+  await WebhookEvent.syncIndexes();
   app = buildTestApp();
 
   customerA = await User.create({

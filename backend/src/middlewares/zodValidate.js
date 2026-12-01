@@ -21,7 +21,8 @@ const validate = (schemas = {}) => {
       next();
     } catch (err) {
       if (err instanceof z.ZodError) {
-        const messages = err.errors.map((e) => `${e.path.join('.') || 'input'}: ${e.message}`);
+        const issues = err.issues || err.errors || [];
+        const messages = issues.map((e) => `${(e.path || []).join('.') || 'input'}: ${e.message}`);
         return next(ApiError.badRequest(messages[0] || 'Invalid input', messages));
       }
       next(err);
