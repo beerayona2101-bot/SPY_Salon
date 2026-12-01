@@ -8,12 +8,19 @@ const ApiError = require('../utils/apiError');
 // Memory storage engine keeps files in Buffer memory
 const storage = multer.memoryStorage();
 
-// File filter: accept image types only
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp'
+]);
+
+// File filter: accept raster image types only (explicitly rejects SVG/HTML)
 const imageFileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith('image/')) {
+  if (file.mimetype && ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase())) {
     cb(null, true);
   } else {
-    cb(ApiError.badRequest('Only image files (JPEG, PNG, WebP, GIF, AVIF) are allowed!'), false);
+    cb(ApiError.badRequest('Only JPEG, PNG, and WebP image files are allowed!'), false);
   }
 };
 
@@ -21,7 +28,8 @@ const upload = multer({
   storage: storage,
   fileFilter: imageFileFilter,
   limits: {
-    fileSize: 50 * 1024 * 1024 // 50MB Max File Size Limit
+    fileSize: 5 * 1024 * 1024, // 5MB Max File Size Limit
+    files: 5
   }
 });
 

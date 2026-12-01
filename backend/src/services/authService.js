@@ -136,13 +136,13 @@ class AuthService {
 
     // If user account is not found in MongoDB users collection, deny access
     if (!user) {
-      throw ApiError.badRequest('No registered account found with this email address. Please check your email address or contact Admin.');
+      throw ApiError.unauthorized('Invalid email or password.');
     }
 
     // Verify Password
     const isMatch = await user.matchPassword(password);
     if (!isMatch) {
-      throw ApiError.badRequest('Invalid password. Please check your password or reset it.');
+      throw ApiError.unauthorized('Invalid email or password.');
     }
 
     // Check Status
@@ -247,13 +247,17 @@ class AuthService {
     const cleanEmail = email.trim().toLowerCase();
     const user = await User.findOne({ email: cleanEmail });
     if (!user) {
-      throw ApiError.badRequest('No account associated with this email address was found.');
+      // Generic response to prevent user enumeration
+      return {
+        success: true,
+        message: 'If an account exists with this email, a 6-digit OTP code has been dispatched.'
+      };
     }
 
-    // Generate 6-digit numeric OTP code
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    // Generate 6-digit numeric OTP code using cryptographically secure RNG
+    const otp = String(crypto.randomInt(100000, 1000000));
     const hashedOtp = this.hashOtp(otp);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
 
     // Delete any active OTP requests for this identifier first
     await Otp.deleteMany({ identifier: cleanEmail, purpose: 'reset-password' });
@@ -263,7 +267,8 @@ class AuthService {
       identifier: cleanEmail,
       hashedOtp,
       expiresAt,
-      purpose: 'reset-password'
+      purpose: 'reset-password',
+      attempts: 0
     });
 
     // Send OTP via Nodemailer
@@ -273,15 +278,14 @@ class AuthService {
         name: user.name,
         otp
       });
-      console.log(`[authService] Password reset OTP sent to ${cleanEmail}: ${otp}`);
     } catch (err) {
-      console.warn(`[authService] Nodemailer error sending OTP to ${cleanEmail}:`, err.message);
+      console.warn(`[authService] Nodemailer error sending OTP:`, err.message);
     }
 
     // Return success without OTP token in response
     return {
       success: true,
-      message: `Password reset 6-digit OTP code has been dispatched. Please check your email inbox.`
+      message: 'If an account exists with this email, a 6-digit OTP code has been dispatched.'
     };
   }
 
@@ -294,24 +298,41 @@ class AuthService {
     const cleanEmail = email.trim().toLowerCase();
     const user = await User.findOne({ email: cleanEmail });
     if (!user) {
-      throw ApiError.badRequest('Account not found.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
-    // Validate OTP against MongoDB record
-    const hashedInputOtp = this.hashOtp(otp);
     const otpRecord = await Otp.findOne({
       identifier: cleanEmail,
-      hashedOtp: hashedInputOtp,
       purpose: 'reset-password'
     });
 
     if (!otpRecord) {
-      throw ApiError.badRequest('Invalid 6-digit OTP code. Please check your email inbox.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
     if (new Date() > otpRecord.expiresAt) {
       await Otp.deleteOne({ _id: otpRecord._id });
-      throw ApiError.badRequest('OTP code has expired. Please request a new password reset.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
+    }
+
+    if (otpRecord.attempts >= 5) {
+      await Otp.deleteOne({ _id: otpRecord._id });
+      throw ApiError.badRequest('Too many invalid OTP attempts. Please request a new code.');
+    }
+
+    const hashedInputOtp = this.hashOtp(String(otp).trim());
+    const storedBuf = Buffer.from(otpRecord.hashedOtp, 'utf8');
+    const inputBuf = Buffer.from(hashedInputOtp, 'utf8');
+    const isMatch = storedBuf.length === inputBuf.length && crypto.timingSafeEqual(storedBuf, inputBuf);
+
+    if (!isMatch) {
+      otpRecord.attempts += 1;
+      if (otpRecord.attempts >= 5) {
+        await Otp.deleteOne({ _id: otpRecord._id });
+        throw ApiError.badRequest('Too many invalid OTP attempts. Please request a new code.');
+      }
+      await otpRecord.save();
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
     // Update password (triggers UserSchema pre-save hashing automatically)
@@ -454,10 +475,10 @@ class AuthService {
       });
     }
 
-    // Generate 6-digit dynamic numeric OTP code
-    const otp = String(Math.floor(100000 + Math.random() * 900000));
+    // Generate 6-digit dynamic numeric OTP code using cryptographically secure RNG
+    const otp = String(crypto.randomInt(100000, 1000000));
     const hashedOtp = this.hashOtp(otp);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
 
     // Delete any active login OTP requests for this identifier first
     await Otp.deleteMany({ identifier: user.email, purpose: 'login' });
@@ -470,14 +491,14 @@ class AuthService {
       identifier: user.email,
       hashedOtp,
       expiresAt,
-      purpose: 'login'
+      purpose: 'login',
+      attempts: 0
     });
 
     // Send OTP via SMS & Email
-    let smsResult = { sent: false };
     const targetPhone = user.phone || input;
     if (targetPhone && !targetPhone.includes('@')) {
-      smsResult = await smsService.sendOtpSms(targetPhone, otp);
+      await smsService.sendOtpSms(targetPhone, otp);
     }
 
     try {
@@ -487,20 +508,14 @@ class AuthService {
           name: user.name,
           otp
         });
-        console.log(`[authService] Login OTP sent to ${user.email}: ${otp}`);
       }
     } catch (err) {
-      console.warn(`[authService] Nodemailer error sending login OTP to ${user.email}:`, err.message);
+      console.warn(`[authService] Nodemailer error sending login OTP:`, err.message);
     }
-
-    const isRealSmsSent = smsResult.sent === true;
-    const msg = isRealSmsSent
-        ? `A 6-digit OTP code has been sent to your mobile number +91 ${targetPhone.slice(-4)}!`
-        : `A 6-digit OTP code has been dispatched. Please check your inbox or server console.`;
 
     return {
       success: true,
-      message: msg
+      message: 'A 6-digit OTP code has been dispatched. Please check your registered contact.'
     };
   }
 
@@ -511,37 +526,55 @@ class AuthService {
     }
 
     const input = String(identifier).trim().toLowerCase();
-    let user = await User.findOne({
+    const digitsOnly = input.replace(/[^0-9]/g, '');
+    const user = await User.findOne({
       $or: [
         { email: input },
         { phone: input },
-        { phone: new RegExp(input.replace(/[^0-9]/g, '') + '$') }
+        ...(digitsOnly.length >= 7 ? [{ phone: new RegExp(digitsOnly + '$') }] : [])
       ]
     });
 
     if (!user) {
-      throw ApiError.badRequest('Account not found. Please request a new OTP code.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
-    // Validate OTP against MongoDB record
-    const hashedInputOtp = this.hashOtp(otp);
     const otpRecord = await Otp.findOne({
       $or: [
         { identifier: user.email },
         { identifier: user.phone },
         { identifier: input }
       ],
-      hashedOtp: hashedInputOtp,
       purpose: 'login'
     });
 
     if (!otpRecord) {
-      throw ApiError.badRequest('Invalid 6-digit OTP code. Please check your inbox.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
     if (new Date() > otpRecord.expiresAt) {
       await Otp.deleteOne({ _id: otpRecord._id });
-      throw ApiError.badRequest('OTP code has expired. Please request a new code.');
+      throw ApiError.badRequest('Invalid or expired OTP code.');
+    }
+
+    if (otpRecord.attempts >= 5) {
+      await Otp.deleteOne({ _id: otpRecord._id });
+      throw ApiError.badRequest('Too many invalid OTP attempts. Please request a new code.');
+    }
+
+    const hashedInputOtp = this.hashOtp(String(otp).trim());
+    const storedBuf = Buffer.from(otpRecord.hashedOtp, 'utf8');
+    const inputBuf = Buffer.from(hashedInputOtp, 'utf8');
+    const isMatch = storedBuf.length === inputBuf.length && crypto.timingSafeEqual(storedBuf, inputBuf);
+
+    if (!isMatch) {
+      otpRecord.attempts += 1;
+      if (otpRecord.attempts >= 5) {
+        await Otp.deleteOne({ _id: otpRecord._id });
+        throw ApiError.badRequest('Too many invalid OTP attempts. Please request a new code.');
+      }
+      await otpRecord.save();
+      throw ApiError.badRequest('Invalid or expired OTP code.');
     }
 
     // Clean up OTP record

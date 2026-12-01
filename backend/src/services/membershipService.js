@@ -2,11 +2,28 @@
  * SPY Salon Enterprise VIP Membership Service
  * Runs exclusively on Mongoose models (no memory store fallbacks).
  */
+const crypto = require('crypto');
 const MembershipPlan = require('../models/MembershipPlan');
 const CustomerMembership = require('../models/CustomerMembership');
 const MembershipTransaction = require('../models/MembershipTransaction');
 const User = require('../models/User');
 const notificationService = require('./notificationService');
+
+const getGatewaySecret = () => {
+  return process.env.RAZORPAY_KEY_SECRET || process.env.PAYMENT_WEBHOOK_SECRET || '';
+};
+
+const getWebhookSecret = () => {
+  return process.env.PAYMENT_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET || '';
+};
+
+const verifyHmacTimingSafe = (payloadStr, providedSignature, secret) => {
+  if (!secret || !providedSignature) return false;
+  const expected = crypto.createHmac('sha256', secret).update(payloadStr).digest('hex');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(String(providedSignature), 'utf8');
+  return expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
+};
 
 // Seed Default Plans Constant
 const DEFAULT_PLANS = [
@@ -173,19 +190,9 @@ const getPlanByCode = async (code) => {
 };
 
 /**
- * Process Membership Purchase & Activation End-to-End
+ * Create a Pending Membership Order (server computes price from DB)
  */
-const purchaseMembership = async ({
-  userId = null,
-  customerName,
-  customerEmail,
-  customerPhone,
-  planCode,
-  billingCycle = 'monthly',
-  paymentMethod = 'UPI / Online Gateway',
-  app = null
-}) => {
-  // 1. Fetch Plan Details
+const createMembershipOrder = async ({ user, planCode, billingCycle = 'monthly', paymentMethod = 'UPI / Online Gateway' }) => {
   const plan = await getPlanByCode(planCode);
   if (!plan) {
     const err = new Error('Invalid membership plan selected.');
@@ -193,164 +200,295 @@ const purchaseMembership = async ({
     throw err;
   }
 
-  const isYearly = billingCycle === 'yearly';
-  const pricePaid = isYearly ? plan.yearlyPrice : plan.monthlyPrice;
+  const cleanCycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
+  const amount = cleanCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice;
+  const orderId = 'ORD-MB-' + crypto.randomBytes(10).toString('hex');
+  const transactionId = 'TXN-MB-' + crypto.randomBytes(8).toString('hex');
+  const membershipId = 'MEMB-' + crypto.randomInt(100000, 1000000);
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
 
-  // Calculate Dates
-  const startDate = new Date();
-  const expiryDate = new Date();
-  if (isYearly) {
-    expiryDate.setDate(expiryDate.getDate() + 365);
-  } else {
-    expiryDate.setDate(expiryDate.getDate() + 30);
+  const pendingTxn = await MembershipTransaction.create({
+    transactionId,
+    orderId,
+    membershipId,
+    userId: user._id,
+    customerName: String(user.name || 'Member').trim(),
+    customerEmail: String(user.email || '').trim().toLowerCase(),
+    customerPhone: String(user.phone || '').trim(),
+    planCode: plan.code,
+    planName: plan.name,
+    amount,
+    billingCycle: cleanCycle,
+    paymentMethod,
+    paymentStatus: 'Pending',
+    type: 'Purchase',
+    expiresAt
+  });
+
+  return {
+    orderId: pendingTxn.orderId,
+    transactionId: pendingTxn.transactionId,
+    membershipId: pendingTxn.membershipId,
+    amount: pendingTxn.amount,
+    currency: 'INR',
+    planCode: plan.code,
+    planName: plan.name,
+    billingCycle: cleanCycle,
+    expiresAt
+  };
+};
+
+/**
+ * Activate a verified Pending MembershipTransaction (idempotent)
+ */
+const activatePaidOrder = async ({ order, paymentId, paymentMethod, app = null }) => {
+  const plan = await getPlanByCode(order.planCode);
+  if (!plan) {
+    const err = new Error('Membership plan no longer exists.');
+    err.statusCode = 400;
+    throw err;
   }
 
-  // Generate Unique Identifiers
-  const membershipId = 'MEMB-' + Math.floor(100000 + Math.random() * 900000);
-  const transactionId = 'TXN-MB-' + Date.now();
+  const isYearly = order.billingCycle === 'yearly';
+  const expectedPrice = isYearly ? plan.yearlyPrice : plan.monthlyPrice;
+  if (Number(order.amount) !== Number(expectedPrice)) {
+    const err = new Error('Order amount mismatch against plan price.');
+    err.statusCode = 400;
+    throw err;
+  }
 
-  // 2. Create Membership Record in MongoDB
+  const startDate = new Date();
+  const expiryDate = new Date();
+  expiryDate.setDate(expiryDate.getDate() + (isYearly ? 365 : 30));
+
   const membershipData = {
-    userId,
-    customerName: String(customerName).trim(),
-    customerEmail: String(customerEmail).trim().toLowerCase(),
-    customerPhone: String(customerPhone).trim(),
-    membershipId,
+    userId: order.userId,
+    customerName: order.customerName,
+    customerEmail: order.customerEmail,
+    customerPhone: order.customerPhone || 'N/A',
+    membershipId: order.membershipId,
     planCode: plan.code,
     planName: plan.name,
     badge: plan.badge,
     discountPercentage: plan.discountPercentage,
-    billingCycle,
+    billingCycle: order.billingCycle,
     startDate,
     expiryDate,
     status: 'Active',
-    pricePaid,
-    transactionId,
+    pricePaid: expectedPrice,
+    transactionId: order.transactionId,
     paymentStatus: 'Paid',
     autoRenewal: true
   };
 
-  // Cancel any previous active membership for this customer
   await CustomerMembership.updateMany(
-    { customerEmail: membershipData.customerEmail, status: 'Active' },
+    { userId: order.userId, status: 'Active' },
     { status: 'Expired' }
   );
 
   const createdMembership = await CustomerMembership.create(membershipData);
 
-  // 3. Record Transaction in MongoDB
-  const txnData = {
-    transactionId,
-    membershipId,
-    userId,
-    customerName: membershipData.customerName,
-    customerEmail: membershipData.customerEmail,
-    customerPhone: membershipData.customerPhone,
-    planCode: plan.code,
-    planName: plan.name,
-    amount: pricePaid,
-    billingCycle,
-    paymentMethod,
-    paymentStatus: 'Paid',
-    type: 'Purchase',
-    createdAt: new Date()
-  };
-
-  await MembershipTransaction.create(txnData);
-
-  // 4. Update User Profile with VIP Membership Badge & Incremented Total Spend
   const membershipObjForUser = {
     status: 'Active',
     tier: plan.name.replace(' Membership', ''),
     code: plan.code,
     badge: plan.badge,
-    membershipId,
+    membershipId: order.membershipId,
     startDate: startDate.toISOString(),
     expiryDate: expiryDate.toISOString(),
     discountPercent: plan.discountPercentage
   };
 
-  let targetUser = null;
-  if (userId) {
-    targetUser = await User.findByIdAndUpdate(
-      userId,
-      {
-        membership: membershipObjForUser,
-        $inc: { totalSpent: pricePaid }
-      },
-      { new: true }
-    );
-  }
-
-  if (!targetUser) {
-    targetUser = await User.findOneAndUpdate(
-      { email: membershipData.customerEmail },
-      {
-        membership: membershipObjForUser,
-        $inc: { totalSpent: pricePaid }
-      },
-      { new: true }
-    );
-  }
-
-  // Auto-create Customer User account if registration didn't exist yet
-  if (!targetUser) {
-    const crypto = require('crypto');
-    const secureRandomPassword = 'CUST-' + crypto.randomBytes(6).toString('hex');
-    targetUser = await User.create({
-      name: membershipData.customerName,
-      email: membershipData.customerEmail,
-      phone: membershipData.customerPhone,
-      password: secureRandomPassword,
-      role: 'customer',
-      isVerified: true,
+  const targetUser = await User.findByIdAndUpdate(
+    order.userId,
+    {
       membership: membershipObjForUser,
-      totalSpent: pricePaid,
-      visits: 1
-    });
-  }
+      $inc: { totalSpent: expectedPrice }
+    },
+    { new: true }
+  );
 
-  // 5. Emit Realtime Socket.io Event to Client & Admin
   const io = app ? app.get('io') : null;
   if (io) {
-    io.emit('membership_activated', {
-      membershipId,
-      customerEmail: membershipData.customerEmail,
-      customerName: membershipData.customerName,
+    io.to(`room:user_${String(order.userId)}`).emit('membership_activated', {
+      membershipId: order.membershipId,
       badge: plan.badge,
       planName: plan.name
     });
-    io.emit('new_membership_transaction', txnData);
   }
 
-  // 6. Trigger Multi-Channel Notifications
   setImmediate(async () => {
     try {
       await notificationService.createNotification({
         recipientType: 'User',
-        recipientId: userId || membershipData.customerEmail,
+        recipientId: order.userId,
         title: `👑 ${plan.name} Activated!`,
-        message: `Congratulations ${membershipData.customerName}! Your ${plan.name} is now ACTIVE (${membershipId}). Enjoy ${plan.discountPercentage}% flat discount on all salon bookings!`,
+        message: `Your ${plan.name} is now ACTIVE (${order.membershipId}). Enjoy ${plan.discountPercentage}% flat discount on all salon bookings!`,
         type: 'Membership',
-        metadata: { membershipId, planCode: plan.code, badge: plan.badge }
+        metadata: { membershipId: order.membershipId, planCode: plan.code, badge: plan.badge }
       });
     } catch (nErr) {
       console.error('[MembershipService] Notification dispatch error:', nErr.message);
     }
   });
 
-  const jwt = require('jsonwebtoken');
-  const secret = process.env.JWT_SECRET || 'spysalon_super_secret_jwt_key_2026';
-  const token = targetUser ? jwt.sign({ id: targetUser._id, role: targetUser.role }, secret, { expiresIn: '7d' }) : null;
-
   return {
     success: true,
-    token,
     user: targetUser,
     membership: createdMembership,
-    transaction: txnData,
+    transaction: order,
     userMembership: membershipObjForUser
   };
+};
+
+/**
+ * Verify Gateway Signature & Activate Membership (No mock/unverified paths)
+ */
+const purchaseMembership = async ({
+  user,
+  orderId,
+  paymentId,
+  signature,
+  paymentMethod = 'UPI / Online Gateway',
+  app = null
+}) => {
+  if (!user || !user._id) {
+    const err = new Error('Authentication required.');
+    err.statusCode = 401;
+    throw err;
+  }
+  if (!orderId || !paymentId || !signature) {
+    const err = new Error('Verified payment details (orderId, paymentId, signature) are required.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const secret = getGatewaySecret();
+  if (!secret) {
+    const err = new Error('Payment gateway verification is not configured on the server.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  if (!verifyHmacTimingSafe(`${orderId}|${paymentId}`, signature, secret)) {
+    const err = new Error('Invalid payment signature.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Idempotency check by paymentId
+  const existingPaidByPaymentId = await MembershipTransaction.findOne({ gatewayPaymentId: paymentId });
+  if (existingPaidByPaymentId) {
+    if (String(existingPaidByPaymentId.userId) !== String(user._id) || existingPaidByPaymentId.orderId !== orderId) {
+      const err = new Error('Payment ID already used for another order.');
+      err.statusCode = 409;
+      throw err;
+    }
+    const existingMembership = await CustomerMembership.findOne({ membershipId: existingPaidByPaymentId.membershipId });
+    return {
+      success: true,
+      idempotent: true,
+      membership: existingMembership,
+      transaction: existingPaidByPaymentId
+    };
+  }
+
+  // Atomically claim the pending order belonging to this user
+  const now = new Date();
+  const claimedOrder = await MembershipTransaction.findOneAndUpdate(
+    {
+      orderId,
+      userId: user._id,
+      paymentStatus: 'Pending',
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }]
+    },
+    {
+      $set: {
+        paymentStatus: 'Paid',
+        gatewayPaymentId: paymentId,
+        paymentMethod
+      }
+    },
+    { new: true }
+  );
+
+  if (!claimedOrder) {
+    const existingOrder = await MembershipTransaction.findOne({ orderId, userId: user._id });
+    if (!existingOrder) {
+      const err = new Error('Membership order not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (existingOrder.paymentStatus === 'Paid') {
+      const err = new Error('Order has already been paid.');
+      err.statusCode = 409;
+      throw err;
+    }
+    const err = new Error('Membership order has expired. Please create a new order.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return await activatePaidOrder({ order: claimedOrder, paymentId, paymentMethod, app });
+};
+
+/**
+ * Authoritative Webhook Handler for Membership Payment Verification
+ */
+const processMembershipWebhook = async ({ rawBody, signature, payload, app = null }) => {
+  const secret = getWebhookSecret();
+  if (!secret) {
+    const err = new Error('Payment webhook secret is not configured.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const bodyToSign = typeof rawBody === 'string' || Buffer.isBuffer(rawBody)
+    ? rawBody
+    : JSON.stringify(payload || {});
+
+  if (!verifyHmacTimingSafe(bodyToSign, signature, secret)) {
+    const err = new Error('Invalid webhook signature.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const paymentEntity = payload?.payload?.payment?.entity || payload || {};
+  const orderId = paymentEntity.order_id || payload?.orderId;
+  const paymentId = paymentEntity.id || payload?.paymentId;
+  const status = String(paymentEntity.status || payload?.status || '').toLowerCase();
+
+  if (!orderId || !paymentId) {
+    const err = new Error('Missing orderId or paymentId in webhook payload.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (status && !['captured', 'paid', 'succeeded'].includes(status)) {
+    return { ignored: true, reason: `Non-paid status: ${status}` };
+  }
+
+  const existingPaid = await MembershipTransaction.findOne({ gatewayPaymentId: paymentId });
+  if (existingPaid) {
+    return { idempotent: true, transaction: existingPaid };
+  }
+
+  const claimedOrder = await MembershipTransaction.findOneAndUpdate(
+    { orderId, paymentStatus: 'Pending' },
+    { $set: { paymentStatus: 'Paid', gatewayPaymentId: paymentId } },
+    { new: true }
+  );
+
+  if (!claimedOrder) {
+    return { ignored: true, reason: 'Order not found or already processed' };
+  }
+
+  return await activatePaidOrder({
+    order: claimedOrder,
+    paymentId,
+    paymentMethod: claimedOrder.paymentMethod,
+    app
+  });
 };
 
 /**
@@ -415,7 +553,9 @@ module.exports = {
   DEFAULT_PLANS,
   getMembershipPlans,
   getPlanByCode,
+  createMembershipOrder,
   purchaseMembership,
+  processMembershipWebhook,
   getCustomerMembership,
   getAdminMembershipAnalytics
 };

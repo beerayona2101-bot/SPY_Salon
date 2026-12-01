@@ -369,16 +369,12 @@ exports.bookAppointment = async (req, res) => {
       ]
     });
 
-    // Fallback: If not found, try finding any active service matching category or fallback to first active service
-    if (!serviceDoc) {
-      serviceDoc = await Service.findOne({ isActive: true });
-    }
-
     if (!serviceDoc) {
       return res.status(400).json({ success: false, message: `Requested service "${service}" is currently unavailable or not found.` });
     }
 
-    const validatedPrice = req.body.price ? Number(req.body.price) : Number(serviceDoc.discountPrice || serviceDoc.price || 0);
+    // Always compute price from DB; never trust client-supplied price/total/discount
+    const validatedPrice = Number(serviceDoc.discountPrice || serviceDoc.price || 0);
 
     const inputSpecialistName = specialistName || staffPreference || 'Any Available Specialist';
     let chosenSpecialist = null;
@@ -409,16 +405,18 @@ exports.bookAppointment = async (req, res) => {
     } else {
       const cleanName = inputSpecialistName.split('(')[0].trim();
       const firstWord = cleanName.split(/\s+/)[0];
+      const escapedClean = cleanName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escapedFirst = firstWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
       specialistDoc = await Employee.findOne({
         $or: [
-          { name: new RegExp(`^${cleanName}$`, 'i') },
-          { name: new RegExp(firstWord, 'i') }
+          { name: new RegExp(`^${escapedClean}$`, 'i') },
+          { name: new RegExp(escapedFirst, 'i') }
         ]
       }) || await User.findOne({
         $or: [
-          { name: new RegExp(`^${cleanName}$`, 'i') },
-          { name: new RegExp(firstWord, 'i') }
+          { name: new RegExp(`^${escapedClean}$`, 'i') },
+          { name: new RegExp(escapedFirst, 'i') }
         ],
         role: { $in: ['employee', 'admin', 'receptionist'] }
       });
@@ -478,7 +476,9 @@ exports.bookAppointment = async (req, res) => {
         const hmac = crypto.createHmac('sha256', razorpaySecret);
         hmac.update(`${paymentDetails.razorpay_order_id}|${paymentDetails.razorpay_payment_id}`);
         const generatedSignature = hmac.digest('hex');
-        if (generatedSignature === paymentDetails.razorpay_signature) {
+        const sigBuf = Buffer.from(String(paymentDetails.razorpay_signature || ''), 'utf8');
+        const genBuf = Buffer.from(generatedSignature, 'utf8');
+        if (sigBuf.length === genBuf.length && crypto.timingSafeEqual(sigBuf, genBuf)) {
           initialPaymentStatus = 'Paid';
         }
       }
@@ -532,12 +532,16 @@ exports.bookAppointment = async (req, res) => {
           dbSrv = await Service.findOne({ name: new RegExp(`^${String(s.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), isActive: { $ne: false } });
         }
 
-        const dbPrice = dbSrv ? (dbSrv.discountPrice || dbSrv.price || 0) : Number(s.price || 0);
-        const dbDuration = dbSrv ? (dbSrv.durationMinutes || 30) : Number(s.durationMinutes || 30);
+        if (!dbSrv) {
+          return res.status(400).json({ success: false, message: `Requested service "${s.name || sId}" is currently unavailable or not found.` });
+        }
+
+        const dbPrice = Number(dbSrv.discountPrice || dbSrv.price || 0);
+        const dbDuration = Number(dbSrv.durationMinutes || 30);
 
         servicesToSave.push({
-          serviceId: dbSrv ? dbSrv._id.toString() : (sId || null),
-          name: dbSrv ? dbSrv.name : String(s.name || 'Salon Service').trim(),
+          serviceId: dbSrv._id.toString(),
+          name: dbSrv.name,
           price: dbPrice,
           durationMinutes: dbDuration
         });
@@ -569,11 +573,14 @@ exports.bookAppointment = async (req, res) => {
         if (!dbSrv && addS.name) {
           dbSrv = await Service.findOne({ name: new RegExp(`^${String(addS.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), isActive: { $ne: false } });
         }
+        if (!dbSrv) {
+          return res.status(400).json({ success: false, message: `Requested additional service "${addS.name || sId}" is currently unavailable or not found.` });
+        }
         additionalServicesToSave.push({
-          serviceId: dbSrv ? dbSrv._id.toString() : (sId || null),
-          name: dbSrv ? dbSrv.name : String(addS.name || 'Additional Service').trim(),
-          price: dbSrv ? (dbSrv.discountPrice || dbSrv.price || 0) : Number(addS.price || 0),
-          durationMinutes: dbSrv ? (dbSrv.durationMinutes || 30) : Number(addS.durationMinutes || 30)
+          serviceId: dbSrv._id.toString(),
+          name: dbSrv.name,
+          price: Number(dbSrv.discountPrice || dbSrv.price || 0),
+          durationMinutes: Number(dbSrv.durationMinutes || 30)
         });
       }
       totalDurationMins += additionalServicesToSave.reduce((sum, s) => sum + (s.durationMinutes || 30), 0);
@@ -597,7 +604,8 @@ exports.bookAppointment = async (req, res) => {
       }
     }
 
-    const finalBillingAmount = req.body.price ? Number(req.body.price) : serverCalculatedPrice;
+    const additionalTotal = additionalServicesToSave.reduce((sum, s) => sum + Number(s.price || 0), 0);
+    const finalBillingAmount = serverCalculatedPrice + (Array.isArray(req.body.additionalServices) && req.body.additionalServices.length > 0 ? additionalTotal : 0);
     const computedSlotKeys = generateSlotKeys(chosenSpecialist, appointmentDate, appointmentTime, totalDurationMins);
 
     const newAppointment = await Appointment.create({

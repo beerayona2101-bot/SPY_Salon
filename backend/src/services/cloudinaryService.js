@@ -4,6 +4,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const cloudinary = require('cloudinary').v2;
 const sharp = require('sharp');
 
@@ -22,7 +23,7 @@ const saveToLocalStorage = async (compressedBuffer) => {
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
-  const filename = `img_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.webp`;
+  const filename = `img_${crypto.randomBytes(16).toString('hex')}.webp`;
   const filePath = path.join(uploadsDir, filename);
   await fs.promises.writeFile(filePath, compressedBuffer);
 

@@ -116,20 +116,20 @@ exports.dispatchNotification = dispatchNotification;
 // POST /api/v1/notifications/device-token
 exports.registerDeviceToken = async (req, res, next) => {
   try {
-    const { fcmToken, platform = 'android', deviceId = '', role = 'customer' } = req.body;
+    const { fcmToken, platform = 'android', deviceId = '' } = req.body;
     if (!fcmToken) {
       throw ApiError.badRequest('fcmToken is required');
     }
 
-    const userId = req.user ? String(req.user._id || req.user.id) : (req.body.userId || null);
-    const email = req.user ? req.user.email : (req.body.email || null);
-    const userRole = req.user ? req.user.role : role;
+    const userId = String(req.user._id || req.user.id);
+    const email = req.user.email ? String(req.user.email).toLowerCase().trim() : null;
+    const userRole = req.user.role || 'customer';
 
     const updatedToken = await DeviceToken.findOneAndUpdate(
       { fcmToken },
       {
         userId,
-        email: email ? String(email).toLowerCase().trim() : null,
+        email,
         role: userRole,
         platform,
         deviceId,
@@ -153,7 +153,8 @@ exports.unregisterDeviceToken = async (req, res, next) => {
       throw ApiError.badRequest('fcmToken is required');
     }
 
-    await DeviceToken.updateMany({ fcmToken }, { isActive: false });
+    const userId = String(req.user._id || req.user.id);
+    await DeviceToken.updateMany({ fcmToken, userId }, { isActive: false });
     return ApiResponse.success(res, null, 'FCM Device token unregistered successfully');
   } catch (error) {
     next(error);
@@ -269,19 +270,46 @@ exports.createNotification = async (req, res, next) => {
   }
 };
 
+const buildNotificationScopeFilter = (user) => {
+  const userId = user ? String(user._id || user.id) : null;
+  const email = user && user.email ? String(user.email).toLowerCase().trim() : null;
+  const role = user ? (user.role || 'customer').toString().toLowerCase() : 'public';
+
+  const targetConditions = [];
+  if (userId) targetConditions.push({ userId });
+  if (email) targetConditions.push({ email });
+
+  if (role === 'admin' || role === 'manager') {
+    return { $or: [...targetConditions, { role: 'admin' }, { role: 'all' }] };
+  }
+  if (role === 'employee' || role === 'stylist' || role === 'receptionist' || role === 'barber') {
+    return {
+      $or: [
+        ...targetConditions,
+        { role: 'employee', userId: null, email: null }
+      ]
+    };
+  }
+  if (targetConditions.length > 0) {
+    return { $or: [...targetConditions, { role: 'all' }] };
+  }
+  return { _id: null };
+};
+
 // PATCH /api/v1/notifications/read/:id
 exports.markAsRead = async (req, res, next) => {
   try {
     const { id } = req.params;
-    let updated = null;
+    const scope = buildNotificationScopeFilter(req.user);
+    const idFilter = mongoose.Types.ObjectId.isValid(id)
+      ? { $or: [{ _id: id }, { notificationId: id }] }
+      : { notificationId: id };
 
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      updated = await Notification.findByIdAndUpdate(id, { isRead: true }, { new: true });
-    }
-
-    if (!updated) {
-      updated = await Notification.findOneAndUpdate({ notificationId: id }, { isRead: true }, { new: true });
-    }
+    const updated = await Notification.findOneAndUpdate(
+      { $and: [idFilter, scope] },
+      { isRead: true },
+      { new: true }
+    );
 
     if (!updated) {
       throw ApiError.notFound('Notification not found');
@@ -289,7 +317,7 @@ exports.markAsRead = async (req, res, next) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('notifications:updated', { id, isRead: true });
+      io.to(`room:user_${String(req.user._id || req.user.id)}`).emit('notifications:updated', { id, isRead: true });
     }
 
     return ApiResponse.success(res, updated, 'Notification marked as read');
@@ -343,24 +371,17 @@ exports.markAllAsRead = async (req, res, next) => {
 exports.deleteNotification = async (req, res, next) => {
   try {
     const { id } = req.params;
-    let deleted = false;
+    const scope = buildNotificationScopeFilter(req.user);
+    const idFilter = mongoose.Types.ObjectId.isValid(id)
+      ? { $or: [{ _id: id }, { notificationId: id }] }
+      : { notificationId: id };
 
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      const resVal = await Notification.findByIdAndDelete(id);
-      if (resVal) deleted = true;
-    }
-
-    if (!deleted) {
-      const resVal = await Notification.deleteOne({ notificationId: id });
-      if (resVal.deletedCount > 0) deleted = true;
-    }
-
-    if (!deleted) throw ApiError.notFound('Notification not found');
+    const deletedDoc = await Notification.findOneAndDelete({ $and: [idFilter, scope] });
+    if (!deletedDoc) throw ApiError.notFound('Notification not found');
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('notifications:deleted', { id });
-      io.emit('notifications:updated', {});
+      io.to(`room:user_${String(req.user._id || req.user.id)}`).emit('notifications:deleted', { id });
     }
 
     return ApiResponse.success(res, null, 'Notification deleted');
@@ -372,31 +393,16 @@ exports.deleteNotification = async (req, res, next) => {
 // DELETE /api/v1/notifications/clear-all
 exports.clearAllNotifications = async (req, res, next) => {
   try {
-    const { role = 'all', userId, email } = req.body || req.query;
+    const userId = String(req.user._id || req.user.id);
+    const email = req.user.email ? String(req.user.email).toLowerCase().trim() : null;
+    const targetConditions = [{ userId }];
+    if (email) targetConditions.push({ email });
 
-    const targetConditions = [];
-    if (userId) targetConditions.push({ userId: String(userId) });
-    if (email) targetConditions.push({ email: String(email).toLowerCase().trim() });
-
-    let query = {};
-    if (role === 'admin') {
-      query.$or = [{ role: 'admin' }, { role: 'all' }];
-    } else if (role === 'employee') {
-      query.$or = [
-        ...(targetConditions.length > 0 ? targetConditions : []),
-        { role: 'employee', userId: null, email: null }
-      ];
-    } else if (targetConditions.length > 0) {
-      query.$or = [...targetConditions, { role: 'all' }];
-    } else {
-      query.role = 'public';
-    }
-    await Notification.deleteMany(query);
+    await Notification.deleteMany({ $or: targetConditions });
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('notifications:cleared', { role, userId });
-      io.emit('notifications:updated', { role, userId });
+      io.to(`room:user_${userId}`).emit('notifications:cleared', { userId });
     }
 
     return ApiResponse.success(res, null, 'All notifications cleared cleanly');

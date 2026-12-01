@@ -1527,28 +1527,10 @@ class ApiService {
 
   // --- CUSTOMER / CLIENT REST API METHODS ---
 
-  /// Fetch Client's Appointments History
+  /// Fetch Client's Appointments History (identity resolved from JWT)
   static Future<List<dynamic>?> getCustomerAppointments({Map<String, dynamic>? userParam}) async {
     try {
-      final user = userParam ?? await getStoredUser();
-      final queryParams = <String, String>{};
-      if (user != null) {
-        if (user['name'] != null && user['name'].toString().trim().isNotEmpty) {
-          queryParams['name'] = user['name'].toString().trim();
-        }
-        if (user['email'] != null && user['email'].toString().trim().isNotEmpty) {
-          queryParams['email'] = user['email'].toString().trim();
-        }
-        if (user['phone'] != null && user['phone'].toString().trim().isNotEmpty) {
-          queryParams['phone'] = user['phone'].toString().trim();
-        }
-        if (user['_id'] != null || user['id'] != null) {
-          queryParams['userId'] = (user['_id'] ?? user['id']).toString();
-        }
-      }
-
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/user/appointments')
-          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/user/appointments');
 
       final response = await _requestWithRetry('GET', uri.toString());
 
@@ -1629,12 +1611,16 @@ class ApiService {
   }
 
   /// Change Customer Password
-  static Future<Map<String, dynamic>> changeCustomerPassword(String newPassword) async {
+  static Future<Map<String, dynamic>> changeCustomerPassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
     try {
       final response = await _requestWithRetry(
         'PUT',
         '${ApiConfig.baseUrl}/api/v1/user/profile/change-password',
         body: json.encode({
+          'currentPassword': currentPassword,
           'newPassword': newPassword,
         }),
       );
@@ -1648,16 +1634,12 @@ class ApiService {
     return {'success': false, 'message': 'Network error: Connection failed after retries.'};
   }
 
-  /// Upgrade VIP Membership Tier / Purchase Plan
-  static Future<Map<String, dynamic>> upgradeCustomerMembership(
+  /// Create a Pending Membership Order (server computes amount)
+  static Future<Map<String, dynamic>> createMembershipOrder(
     String tier, {
     String? billingCycle,
-    String? customerName,
-    String? customerEmail,
-    String? customerPhone,
   }) async {
     try {
-      final user = await getStoredUser();
       final planCode = tier.toLowerCase()
           .replaceAll(' membership', '')
           .replaceAll(' vip', '')
@@ -1667,24 +1649,51 @@ class ApiService {
           .replaceAll('👑', '')
           .replaceAll('💎', '')
           .trim();
-      final body = {
-        'tier': tier,
-        'planCode': planCode.isEmpty ? 'standard' : planCode,
-        'billingCycle': billingCycle ?? 'monthly',
-        'customerName': customerName ?? user?['name'] ?? 'Valued VIP Guest',
-        'customerEmail': customerEmail ?? user?['email'] ?? 'guest@spysalon.com',
-        'customerPhone': customerPhone ?? user?['phone'] ?? '+91 94906 44434',
-      };
+      final response = await _requestWithRetry(
+        'POST',
+        '${ApiConfig.baseUrl}/api/v1/membership/create-order',
+        body: json.encode({
+          'planCode': planCode.isEmpty ? 'standard' : planCode,
+          'billingCycle': billingCycle ?? 'monthly',
+        }),
+      );
+      if (response != null) {
+        final result = json.decode(response.body);
+        final bool isSuccess = response.statusCode == 200 || response.statusCode == 201;
+        return {
+          'success': isSuccess,
+          'message': result['message'] ?? 'Order created.',
+          'data': result['data'],
+        };
+      }
+    } catch (e) {
+      return {'success': false, 'message': e.toString()};
+    }
+    return {'success': false, 'message': 'Network error: Connection failed after retries.'};
+  }
+
+  /// Verify Payment & Activate VIP Membership
+  static Future<Map<String, dynamic>> upgradeCustomerMembership({
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    String? paymentMethod,
+  }) async {
+    try {
       final response = await _requestWithRetry(
         'POST',
         '${ApiConfig.baseUrl}/api/v1/membership/purchase',
-        body: json.encode(body),
+        body: json.encode({
+          'orderId': orderId,
+          'paymentId': paymentId,
+          'signature': signature,
+          if (paymentMethod != null) 'paymentMethod': paymentMethod,
+        }),
       );
       if (response != null) {
         final result = json.decode(response.body);
         final bool isSuccess = response.statusCode == 200 || response.statusCode == 201;
         if (isSuccess) {
-          // Immediately refresh user profile in local cache
           await fetchCurrentUserProfile();
         }
         return {
@@ -1699,14 +1708,10 @@ class ApiService {
     return {'success': false, 'message': 'Network error: Connection failed after retries.'};
   }
 
-  /// Fetch user membership details from backend
+  /// Fetch user membership details from backend (identity resolved from JWT)
   static Future<Map<String, dynamic>?> getMyMembership() async {
     try {
-      final user = await getStoredUser();
-      final email = user?['email']?.toString().trim();
-      final url = email != null && email.isNotEmpty
-          ? '${ApiConfig.baseUrl}/api/v1/membership/my-membership?email=${Uri.encodeComponent(email)}'
-          : '${ApiConfig.baseUrl}/api/v1/user/membership';
+      final url = '${ApiConfig.baseUrl}/api/v1/membership/my-membership';
 
       final response = await _requestWithRetry('GET', url);
       if (response != null && (response.statusCode == 200 || response.statusCode == 201)) {

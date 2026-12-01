@@ -63,9 +63,16 @@ exports.adminCreateTemplate = async (req, res, next) => {
 exports.adminUpdateTemplate = async (req, res, next) => {
   try {
     const { id } = req.params;
-    
+    const allowedFields = {};
+    if (req.body.name !== undefined) allowedFields.name = req.body.name;
+    if (req.body.icon !== undefined) allowedFields.icon = req.body.icon;
+    if (req.body.category !== undefined) allowedFields.category = req.body.category;
+    if (req.body.message !== undefined) allowedFields.message = req.body.message;
+    if (req.body.displayOrder !== undefined) allowedFields.displayOrder = req.body.displayOrder;
+    if (req.body.status !== undefined) allowedFields.status = req.body.status;
+
     const query = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { templateId: id };
-    const updated = await EnquiryTemplate.findOneAndUpdate(query, req.body, { new: true });
+    const updated = await EnquiryTemplate.findOneAndUpdate(query, { $set: allowedFields }, { new: true });
     if (!updated) throw ApiError.notFound('Template not found');
 
     return ApiResponse.success(res, updated, 'Template updated successfully');

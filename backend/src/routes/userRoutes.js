@@ -1,14 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const userController = require('../controllers/userController');
-const { protect, optionalAuth } = require('../middlewares/authMiddleware');
+const { protect } = require('../middlewares/authMiddleware');
 
-// Public/Optional auth for appointment history lookup
-router.get('/appointments', optionalAuth, userController.getUserAppointments);
-
-// Protect remaining user routes
+// Protect all user routes — identity is always resolved from verified JWT
 router.use(protect);
 
+router.get('/appointments', userController.getUserAppointments);
 router.get('/history', userController.getUserHistory);
 router.post('/appointments/:id/reschedule', userController.requestReschedule);
 router.post('/appointments/:id/cancel', userController.cancelAppointment);

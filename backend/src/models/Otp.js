@@ -17,6 +17,10 @@ const otpSchema = new mongoose.Schema({
     type: String, 
     enum: ['login', 'reset-password', 'verification'],
     default: 'verification' 
+  },
+  attempts: {
+    type: Number,
+    default: 0
   }
 }, { timestamps: true });
 

@@ -1027,7 +1027,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                                 return;
                               }
                               setModalState(() => isSubmitting = true);
-                              final res = await ApiService.upgradeCustomerMembership(
+                              final res = await ApiService.createMembershipOrder(
                                 planName,
                                 billingCycle: selectedCycle,
                               );
@@ -1036,6 +1036,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                               }
                               if (!mounted) return;
                               if (res['success'] == true) {
+                                final orderId = res['data']?['orderId'] ?? '';
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     backgroundColor: themeColors.cardSurface,
@@ -1046,11 +1047,11 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                                     ),
                                     content: Row(
                                       children: [
-                                        Icon(Icons.workspace_premium, color: color),
+                                        Icon(Icons.payment, color: color),
                                         const SizedBox(width: 10),
                                         Expanded(
                                           child: Text(
-                                            '🎉 Welcome to $planName ($selectedCycle)! Enjoy your VIP perks.',
+                                            'Order $orderId created. Complete payment via the gateway to activate $planName.',
                                             style: TextStyle(
                                               color: themeColors.textPrimary,
                                               fontSize: 13,
@@ -1062,7 +1063,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen>
                                     ),
                                   ),
                                 );
-                                await _loadCustomerData(quiet: true);
                               } else {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
